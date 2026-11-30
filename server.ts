@@ -147,7 +147,7 @@ async function startServer() {
 
 
   app.disable('x-powered-by');
-
+  app.set('trust proxy', 1);
   app.use(applySecurityHeaders(!isProd));
 
   app.use(express.json({ limit: '50mb' }));
@@ -825,7 +825,7 @@ async function startServer() {
     res.setHeader('Pragma', 'no-cache');
 
     res.setHeader('X-Content-Type-Options', 'nosniff');
-
+    res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('X-XSS-Protection', '0');
 
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -1686,10 +1686,8 @@ async function startServer() {
 
 
 
-  app.listen(port, '127.0.0.1', () => {
-    
-    console.log(`Framecraft server listening on http://localhost:${port}`);
-
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`Framecraft server listening on http://0.0.0.0:${port}`);
   });
 
 }

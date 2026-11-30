@@ -23,15 +23,29 @@ export function buildContentSecurityPolicy(isDev: boolean): string {
     'default-src': ["'self'"],
     'base-uri': ["'self'"],
     'object-src': ["'none'"],
-    'frame-ancestors': ["'none'"],
+    'frame-ancestors': [
+      "'self'",
+      'https://aistudio.google.com',
+      'https://*.google.com',
+      'https://*.googleusercontent.com',
+      'https://*.usercontent.goog',
+    ],
     'form-action': ["'self'"],
-    'script-src': ["'self'", "'unsafe-inline'", "'unsafe-eval'", "'wasm-unsafe-eval'", TURNSTILE_ORIGIN],
-    'style-src': ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
-    'font-src': ["'self'", 'data:', 'https://fonts.gstatic.com'],
+    'script-src': [
+      "'self'",
+      "'unsafe-inline'",
+      "'unsafe-eval'",
+      "'wasm-unsafe-eval'",
+      'blob:',
+      'https:',
+      TURNSTILE_ORIGIN,
+    ],
+    'style-src': ["'self'", "'unsafe-inline'", 'blob:', 'https:'],
+    'font-src': ["'self'", 'data:', 'blob:', 'https:'],
     'img-src': ["'self'", 'data:', 'blob:', 'https:'],
     'media-src': ["'self'", 'data:', 'blob:', 'https:'],
     'connect-src': connectSources,
-    'frame-src': ["'self'", 'data:', 'blob:', TURNSTILE_ORIGIN],
+    'frame-src': ["'self'", 'data:', 'blob:', 'https:', TURNSTILE_ORIGIN],
     'worker-src': ["'self'", 'blob:'],
     'manifest-src': ["'self'"],
   };
@@ -50,8 +64,18 @@ function parseOrigin(value: unknown): string | null {
   }
 }
 
+function extractHeaderHost(value: unknown): string | null {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (typeof raw !== 'string') return null;
+  const first = raw.split(',')[0]?.trim();
+  if (!first || /[\s/\\@]/.test(first)) return null;
+  return first;
+}
+
 function isSecureRequest(req: Request): boolean {
-  return req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const forwardedProto = req.headers['x-forwarded-proto'];
+  const protoValue = Array.isArray(forwardedProto) ? forwardedProto[0] : forwardedProto;
+  return req.secure || protoValue?.split(',')[0]?.trim() === 'https';
 }
 
 /**
@@ -68,12 +92,10 @@ export function applySecurityHeaders(isDev: boolean) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-XSS-Protection', '0');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     // OAuth sign-in relies on the popup keeping `window.opener` for the postMessage handshake.
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-    // Prevents this site from being embedded as an iframe inside another document.
     res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
 
     if (!isDev && isSecureRequest(req)) {
@@ -111,15 +133,25 @@ export function enforceSameOriginForMutations(allowedOrigins: Array<string | nul
     }
 
     const requestOrigin = parseOrigin(originHeader);
-    const hostOrigin = (() => {
-      const host = req.headers.host;
-      if (!host) return null;
-      const proto = isSecureRequest(req) ? 'https' : 'http';
-      return parseOrigin(`${proto}://${host}`);
-    })();
+    const proto = isSecureRequest(req) ? 'https' : 'http';
+    const candidateHostOrigins = new Set<string>();
+
+    const host = extractHeaderHost(req.headers.host);
+    if (host) {
+      const parsedHost = parseOrigin(`${proto}://${host}`);
+      if (parsedHost) candidateHostOrigins.add(parsedHost);
+    }
+
+    const forwardedHost = extractHeaderHost(req.headers['x-forwarded-host']);
+    if (forwardedHost) {
+      const parsedForwarded = parseOrigin(`${proto}://${forwardedHost}`);
+      if (parsedForwarded) candidateHostOrigins.add(parsedForwarded);
+      const parsedForwardedHttps = parseOrigin(`https://${forwardedHost}`);
+      if (parsedForwardedHttps) candidateHostOrigins.add(parsedForwardedHttps);
+    }
 
     const trusted =
-      (requestOrigin && hostOrigin && requestOrigin === hostOrigin) ||
+      (requestOrigin !== null && candidateHostOrigins.has(requestOrigin)) ||
       (requestOrigin !== null && allowlist.has(requestOrigin));
 
     if (!trusted) {
