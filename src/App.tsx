@@ -5,6 +5,8 @@ import { CanvasWorkspace } from './components/CanvasWorkspace';
 import type { AiElementCopilotControls } from './components/AiElementBar';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { ComponentLibraryDrawer } from './components/ComponentLibraryDrawer';
+import { DeployModal } from './components/DeployModal';
+import type { DomReorderPlacement } from './components/DomOutlineTree';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FileExplorer } from './components/FileExplorer';
 import { GlobalFindReplaceModal } from './components/GlobalFindReplaceModal';
@@ -101,6 +103,7 @@ import {
   extractElementHtmlByVeId,
   insertHtmlSnippet,
   moveElementSiblingInHtml,
+  moveElementToTargetInHtml,
   removeLastTableColumnInHtml,
   removeLastTableRowInHtml,
   replaceTextInHtmlBody,
@@ -131,16 +134,30 @@ import {
   getRuntimeDeviceVisibilityFromCss,
 } from './utils/reactVisualSync';
 import {
+  parseReactComponentInsights,
+  updateReactDefaultValueInFiles,
+  type PreviewInteractionState,
+  type ReactEditableValueKind,
+} from './utils/reactPropsParser';
+import {
   breakpointRangeToLabel,
   breakpointScopeToRange,
   extractManagedSection,
   getNodeDeviceVisibility,
   normalizeBreakpointScope,
+  parseScopedMediaBlocks,
   presetScopeFromRange,
   rangeForPresetScope,
   removeScopedDeclarations,
   upsertScopedStylesInCss,
 } from './utils/responsiveCss';
+import {
+  DEFAULT_NODE_MOTION,
+  extractAnimationSection,
+  parseNodeMotionConfig,
+  upsertNodeMotionInCss,
+  type NodeMotionConfig,
+} from './utils/animationPresets';
 import { SAMPLE_TEMPLATES } from './utils/sampleTemplates';
 import {
   getDefaultRepoTarget,
@@ -153,6 +170,13 @@ import {
   type RepoScanResult,
 } from './utils/repoTargets';
 import { updateHeadSeoMeta } from './utils/seoMeta';
+import {
+  createNewPageInProjectFiles,
+  deletePageFromProjectFiles,
+  duplicatePageInProjectFiles,
+  renamePageInProjectFiles,
+  syncSharedHeaderFooterAcrossPages,
+} from './utils/sitePages';
 import {
   classifyViewportPresetFromWidth,
   isShortcutTypingTarget,
@@ -283,6 +307,9 @@ function AppInner() {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [statsModalOpen, setStatsModalOpen] = useState(false);
   const [globalFindReplaceOpen, setGlobalFindReplaceOpen] = useState(false);
+  const [deployModalOpen, setDeployModalOpen] = useState(false);
+  const [syncScroll, setSyncScroll] = useState(false);
+  const [interactionState, setInteractionState] = useState<PreviewInteractionState>('none');
   const [componentLibraryOpen, setComponentLibraryOpen] = useState(false);
   const [showStartHub, setShowStartHub] = useState<boolean>(() => {
     try {
@@ -377,16 +404,38 @@ function AppInner() {
 
   const files = history.present.files;
 
-  // Re-scan runnable targets whenever the workspace files change (import, pull, scaffold).
+  const repoStructureSig = useMemo(
+    () =>
+      files
+        .map((f) => {
+          const lower = f.path.toLowerCase();
+          if (
+            lower.endsWith('package.json') ||
+            lower.includes('capacitor.config') ||
+            lower.includes('electron') ||
+            lower.endsWith('index.html')
+          ) {
+            return `${f.path}:${f.content.length}:${f.content}`;
+          }
+          return f.path;
+        })
+        .join('\n'),
+    [files]
+  );
+
+  const filesLatestRef = useRef(files);
+  filesLatestRef.current = files;
+
+  // Re-scan runnable targets only when project structure or manifests change (not on HTML/CSS style edits).
   useEffect(() => {
-    const scan = scanRepoTargets(files);
+    const scan = scanRepoTargets(filesLatestRef.current);
     setRepoScan(scan);
     setActiveRepoTargetId((prev) =>
       prev && scan.targets.some((target) => target.id === prev)
         ? prev
         : getDefaultRepoTarget(scan.targets)?.id ?? null
     );
-  }, [files]);
+  }, [repoStructureSig]);
 
   const activeRepoTarget = useMemo(
     () => getRepoTargetById(repoScan.targets, activeRepoTargetId),
@@ -475,6 +524,48 @@ function AppInner() {
   selectedElementRef.current = selectedElement;
   const entryHtmlPathRef = useRef(entryHtmlPath);
   entryHtmlPathRef.current = entryHtmlPath;
+  const syncScrollRef = useRef(syncScroll);
+  syncScrollRef.current = syncScroll;
+  const activeMotionCss = primaryCssFile?.content ?? overrideCssFile?.content ?? '';
+  const motionCssRef = useRef(activeMotionCss);
+  motionCssRef.current = activeMotionCss;
+
+  const tsxInsightsSig = useMemo(
+    () =>
+      files
+        .filter((f) => /\.(tsx|jsx|ts|js)$/i.test(f.path))
+        .map((f) => `${f.path}:${f.content.length}`)
+        .join('\n'),
+    [files]
+  );
+
+  const componentInsights = useMemo(
+    () => parseReactComponentInsights(filesLatestRef.current),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tsxInsightsSig]
+  );
+
+  const nodeMotionConfig = useMemo<NodeMotionConfig>(
+    () => parseNodeMotionConfig(activeMotionCss, selectedElement?.veNode ?? null),
+    [activeMotionCss, selectedElement?.veNode]
+  );
+
+  const artboardOverrideCounts = useMemo<Record<ArtboardId, number>>(() => {
+    const counts: Record<ArtboardId, number> = { desktop: 0, tablet: 0, mobile: 0 };
+    const sources = [primaryCssFile?.content ?? '', overrideCssFile?.content ?? ''].filter(Boolean);
+    for (const css of sources) {
+      const parsed = parseScopedMediaBlocks(css);
+      for (const block of parsed.blocks) {
+        const preset = presetScopeFromRange(block.range);
+        if (preset === 'desktop' || preset === 'tablet' || preset === 'mobile') {
+          for (const decls of Object.values(block.rules)) {
+            counts[preset] += Object.keys(decls).length;
+          }
+        }
+      }
+    }
+    return counts;
+  }, [primaryCssFile?.content, overrideCssFile?.content]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -651,7 +742,6 @@ function AppInner() {
         renderedPageRef.current = null;
         renderedScriptSigRef.current = '';
         setRenderedSrcDoc('');
-        setPreviewKey((k) => k + 1);
         return;
       }
 
@@ -663,7 +753,6 @@ function AppInner() {
 
       if (!needsModuleBundling(nextFiles, targetPage)) {
         setRenderedSrcDoc(buildSrcDoc(nextFiles, targetPage, bridge));
-        setPreviewKey((k) => k + 1);
         return;
       }
 
@@ -672,7 +761,6 @@ function AppInner() {
           const bundle = await bundleProjectInBrowser(nextFiles, targetPage);
           if (seq !== bundleSeqRef.current) return;
           setRenderedSrcDoc(buildSrcDoc(nextFiles, targetPage, bridge, bundle));
-          setPreviewKey((k) => k + 1);
           if (bundle.error) {
             showToast('Build error — check preview diagnostic panel');
           }
@@ -682,7 +770,6 @@ function AppInner() {
             error: err instanceof Error ? err.message : 'Failed to bundle uploaded app',
           };
           setRenderedSrcDoc(buildSrcDoc(nextFiles, targetPage, bridge, fallbackBundle));
-          setPreviewKey((k) => k + 1);
         }
       })();
     },
@@ -721,6 +808,11 @@ function AppInner() {
             ? activePreviewHtmlPath
             : findEntryHtmlPath(nextFiles);
 
+      if (centerTab !== 'preview') {
+        codeDirtyRef.current = true;
+        return false;
+      }
+
       const hasLiveFrame =
         viewportRef.current === 'all'
           ? (['desktop', 'tablet', 'mobile'] as ArtboardId[]).some((id) =>
@@ -731,7 +823,6 @@ function AppInner() {
       if (
         !targetPage ||
         showStartHub ||
-        centerTab !== 'preview' ||
         !hasLiveFrame ||
         targetPage !== renderedPageRef.current
       ) {
@@ -739,7 +830,76 @@ function AppInner() {
         return false;
       }
 
-      if (!needsModuleBundling(nextFiles, targetPage)) {
+      const isBundled = needsModuleBundling(nextFiles, targetPage);
+
+      // Fast CSS-only hot-patch path (works for both Static HTML and Bundled React/SPA apps):
+      // avoids full document.body replacement and avoids re-bundling when only plain CSS changed.
+      if (prevFilesForDiff) {
+        const prevMap = new Map(prevFilesForDiff.map((f) => [f.path, f]));
+        const nextMap = new Map(nextFiles.map((f) => [f.path, f]));
+        const changedPaths: string[] = [];
+        for (const [p, nf] of nextMap) {
+          if (prevMap.get(p)?.content !== nf.content) changedPaths.push(p);
+        }
+        for (const p of prevMap.keys()) {
+          if (!nextMap.has(p)) changedPaths.push(p);
+        }
+
+        if (changedPaths.length > 0) {
+          const allCssOnly = changedPaths.every((p) => {
+            const f = nextMap.get(p) ?? prevMap.get(p);
+            if (!f || f.type !== 'css') return false;
+            if (!isBundled) return true;
+            // In bundled apps, @import/@tailwind directive changes require a bundle pass;
+            // plain CSS variables, keyframes, @media, and style rules hot-patch cleanly.
+            const prevContent = prevMap.get(p)?.content ?? '';
+            const nextContent = nextMap.get(p)?.content ?? '';
+            const directiveSig = (c: string) =>
+              (c.match(/@(?:import|tailwind)\b[^\n;]*/g) ?? []).join('\n');
+            return directiveSig(prevContent) === directiveSig(nextContent);
+          });
+
+          if (allCssOnly) {
+            const nextCssSources: Record<string, string> = {};
+            for (const p of changedPaths) {
+              if (p === 'src/framecraft-edits.css' || p === 'framecraft-edits.css') continue;
+              nextCssSources[p] = nextMap.get(p)?.content ?? '';
+            }
+            const nextOverrideCss =
+              nextFiles.find((f) => f.path === 'src/framecraft-edits.css') ??
+              nextFiles.find((f) => f.path === 'framecraft-edits.css');
+            const nextPrimaryCss =
+              nextFiles.find((f) => f.path === 'styles.css') ??
+              nextFiles.find((f) => f.type === 'css') ??
+              null;
+            const liveResponsiveCss = nextPrimaryCss
+              ? extractManagedSection(nextPrimaryCss.content)
+              : '';
+            const liveAnimationCss = nextPrimaryCss
+              ? extractAnimationSection(nextPrimaryCss.content)
+              : '';
+            const usedFamilies = collectUsedGoogleFonts(
+              nextFiles
+                .filter((f) => f.type === 'html' || f.type === 'css' || f.type === 'js')
+                .map((f) => f.content)
+            );
+            postToIframe(
+              {
+                type: 'HOT_PATCH_CSS',
+                ...(Object.keys(nextCssSources).length > 0 ? { cssSources: nextCssSources } : {}),
+                ...(nextOverrideCss ? { overrideCss: nextOverrideCss.content } : {}),
+                liveResponsiveCss,
+                liveAnimationCss,
+                googleFontHref: buildGoogleFontsHref(usedFamilies),
+              },
+              'all'
+            );
+            return true;
+          }
+        }
+      }
+
+      if (!isBundled) {
         const nextScriptSig = getStaticScriptSignature(nextFiles, targetPage);
         if (nextScriptSig === renderedScriptSigRef.current) {
           const payload = extractHotPatchPayload(nextFiles, targetPage);
@@ -751,11 +911,15 @@ function AppInner() {
             const liveResponsiveCss = nextCssFile
               ? extractManagedSection(nextCssFile.content)
               : '';
+            const liveAnimationCss = nextCssFile
+              ? extractAnimationSection(nextCssFile.content)
+              : '';
             postToIframe(
               {
                 type: 'HOT_PATCH_HTML',
                 ...payload,
                 liveResponsiveCss,
+                liveAnimationCss,
                 selectVeId,
                 primaryArtboardId:
                   viewportRef.current === 'all' ? activeArtboardRef.current : undefined,
@@ -767,40 +931,6 @@ function AppInner() {
         }
         rebuildPreview(nextFiles, editorMode, selectVeId, pageOverride);
         return false;
-      }
-
-      if (prevFilesForDiff) {
-        const prevNonOverride = prevFilesForDiff.filter(
-          (f) => f.path !== 'src/framecraft-edits.css' && f.path !== 'framecraft-edits.css'
-        );
-        const nextNonOverride = nextFiles.filter(
-          (f) => f.path !== 'src/framecraft-edits.css' && f.path !== 'framecraft-edits.css'
-        );
-        const onlyOverrideChanged =
-          prevNonOverride.length === nextNonOverride.length &&
-          prevNonOverride.every(
-            (pf, idx) =>
-              pf.path === nextNonOverride[idx].path && pf.content === nextNonOverride[idx].content
-          );
-        if (onlyOverrideChanged) {
-          const nextOverrideCss =
-            nextFiles.find((f) => f.path === 'src/framecraft-edits.css') ??
-            nextFiles.find((f) => f.path === 'framecraft-edits.css');
-          const usedFamilies = collectUsedGoogleFonts(
-            nextFiles
-              .filter((f) => f.type === 'html' || f.type === 'css' || f.type === 'js')
-              .map((f) => f.content)
-          );
-          postToIframe(
-            {
-              type: 'HOT_PATCH_CSS',
-              overrideCss: nextOverrideCss?.content ?? '',
-              googleFontHref: buildGoogleFontsHref(usedFamilies),
-            },
-            'all'
-          );
-          return true;
-        }
       }
 
       rebuildPreview(nextFiles, editorMode, selectVeId, pageOverride);
@@ -1157,6 +1287,7 @@ function AppInner() {
               commandPaletteOpen ||
               statsModalOpen ||
               globalFindReplaceOpen ||
+              deployModalOpen ||
               showStartHub,
             isTyping: false,
           }
@@ -1181,11 +1312,47 @@ function AppInner() {
         return;
       }
 
+      if (data.type === 'IFRAME_SCROLL_SYNC') {
+        if (viewportRef.current === 'all' && syncScrollRef.current && srcArtboard) {
+          postToSiblingArtboards(srcArtboard, {
+            type: 'APPLY_SCROLL_SYNC',
+            scrollTop: typeof data.scrollTop === 'number' ? data.scrollTop : 0,
+            scrollLeft: typeof data.scrollLeft === 'number' ? data.scrollLeft : 0,
+          });
+        }
+        return;
+      }
+
+      if (data.type === 'REORDER_COMMITTED') {
+        if (typeof data.sourceVeId === 'string' && typeof data.targetVeId === 'string') {
+          const placement: DomReorderPlacement =
+            data.placement === 'before' || data.placement === 'after' ? data.placement : 'inside';
+          handleReorderDomNodeRef.current(data.sourceVeId, data.targetVeId, placement);
+        }
+        return;
+      }
+
       if (data.type === 'DOM_MOUNTED') {
         const target = srcArtboard ?? 'all';
-        postToIframe({ type: 'SET_MODE', mode: editorMode }, target);
-        postToIframe({ type: 'SET_OUTLINES', enabled: showOutlines }, target);
-        postToIframe({ type: 'SET_OVERLAP_XRAY', enabled: overlapXray }, target);
+        const sourceWin =
+          event.source && typeof (event.source as Window).postMessage === 'function'
+            ? (event.source as Window)
+            : null;
+        const sendMountMsg = (msg: Record<string, unknown>) => {
+          if (sourceWin) {
+            sourceWin.postMessage({ target: 've-iframe', ...msg }, '*');
+          } else {
+            postToIframe(msg, target);
+          }
+        };
+        sendMountMsg({ type: 'SET_MODE', mode: editorMode });
+        sendMountMsg({ type: 'SET_OUTLINES', enabled: showOutlines });
+        sendMountMsg({ type: 'SET_OVERLAP_XRAY', enabled: overlapXray });
+        sendMountMsg({ type: 'SET_SYNC_SCROLL', enabled: syncScrollRef.current });
+        const animCss = extractAnimationSection(motionCssRef.current);
+        if (animCss) {
+          sendMountMsg({ type: 'LIVE_ANIMATION_CSS', cssText: animCss });
+        }
         if (
           viewportRef.current === 'all' &&
           srcArtboard &&
@@ -1193,18 +1360,15 @@ function AppInner() {
           selectedElementRef.current
         ) {
           const curSel = selectedElementRef.current;
-          postToIframe(
-            {
-              type: 'SELECT_NODE_ID',
-              veId: curSel.veId,
-              rtId: curSel.runtimeId,
-              nodeId: curSel.veId || curSel.runtimeId,
-              uniqueSelector: curSel.uniqueSelector,
-              scrollIntoView: false,
-              silent: true,
-            },
-            srcArtboard
-          );
+          sendMountMsg({
+            type: 'SELECT_NODE_ID',
+            veId: curSel.veId,
+            rtId: curSel.runtimeId,
+            nodeId: curSel.veId || curSel.runtimeId,
+            uniqueSelector: curSel.uniqueSelector,
+            scrollIntoView: false,
+            silent: true,
+          });
         }
         return;
       }
@@ -1265,6 +1429,7 @@ function AppInner() {
         }
 
         postToIframe({ type: 'CLEAR_RESPONSIVE_PREVIEW' }, 'all');
+        setInteractionState('none');
         setSelectedElement(nextEl);
         setRightPanelTab('inspector');
         if (preserveNextAiExplanationRef.current) {
@@ -1317,6 +1482,7 @@ function AppInner() {
         selectedOriginalTextRef.current = '';
         resetAiCopilotState(false);
         postToIframe({ type: 'CLEAR_RESPONSIVE_PREVIEW' }, 'all');
+        setInteractionState('none');
         setSelectedElement(null);
         if (viewportRef.current === 'all') {
           postToSiblingArtboards(srcArtboard, {
@@ -1472,6 +1638,7 @@ function AppInner() {
     commandPaletteOpen,
     statsModalOpen,
     globalFindReplaceOpen,
+    deployModalOpen,
     showStartHub,
     showOutlines,
     overlapXray,
@@ -2123,8 +2290,9 @@ function AppInner() {
       }
 
       setHistory((prev) => pushHistoryState(prev, nextFiles, label));
+      hotSyncIframe(nextFiles, null, entryHtmlPath, files);
     },
-    [primaryCssFile, files, entryHtmlPath]
+    [primaryCssFile, files, entryHtmlPath, hotSyncIframe]
   );
 
   const handleDeleteRootVar = useCallback(
@@ -2135,10 +2303,267 @@ function AppInner() {
         f.path === primaryCssFile.path ? { ...f, content: nextCss } : f
       );
       setHistory((prev) => pushHistoryState(prev, nextFiles, `Delete ${name}`));
-      postToIframe({ type: 'UPDATE_ROOT_VAR', name, value: '' });
+      hotSyncIframe(nextFiles, null, entryHtmlPath, files);
       showToast(`Removed ${name}`);
     },
-    [primaryCssFile, files, postToIframe, showToast]
+    [primaryCssFile, files, entryHtmlPath, hotSyncIframe, showToast]
+  );
+
+  const handleBatchUpdateRootVars = useCallback(
+    (tokens: Record<string, string>, label: string) => {
+      const entries = Object.entries(tokens);
+      if (entries.length === 0) return;
+      const targetCssPath = primaryCssFile ? primaryCssFile.path : 'styles.css';
+      const existingCssFile = files.find((f) => f.path === targetCssPath);
+      let nextCssContent = existingCssFile?.content ?? '';
+      for (const [name, value] of entries) {
+        nextCssContent = updateRootCssVariable(nextCssContent, name, value);
+      }
+
+      let nextFiles = files.map((f) =>
+        f.path === targetCssPath ? { ...f, content: nextCssContent } : f
+      );
+      if (!existingCssFile) {
+        nextFiles.push({
+          path: targetCssPath,
+          name: targetCssPath,
+          type: 'css',
+          content: nextCssContent,
+        });
+        if (entryHtmlPath) {
+          nextFiles = nextFiles.map((f) =>
+            f.path === entryHtmlPath
+              ? { ...f, content: ensureStylesheetLinkInHtml(f.content, targetCssPath) }
+              : f
+          );
+        }
+        nextFiles.sort((a, b) => a.path.localeCompare(b.path));
+      }
+
+      setHistory((prev) => pushHistoryState(prev, nextFiles, label));
+      hotSyncIframe(nextFiles, null, entryHtmlPath, files);
+      showToast(label);
+    },
+    [primaryCssFile, files, entryHtmlPath, hotSyncIframe, showToast]
+  );
+
+  const handlePreviewInteractionState = useCallback(
+    (nextState: PreviewInteractionState) => {
+      setInteractionState(nextState);
+      postToIframe(
+        {
+          type: 'PREVIEW_INTERACTION_STATE',
+          state: nextState,
+          veId: selectedElement?.veId ?? null,
+          rtId: selectedElement?.runtimeId ?? null,
+          uniqueSelector: selectedElement?.uniqueSelector ?? null,
+        },
+        'all'
+      );
+    },
+    [postToIframe, selectedElement]
+  );
+
+  const handleUpdateReactDefault = useCallback(
+    (edit: {
+      filePath: string;
+      kind: 'prop' | 'state';
+      name: string;
+      nextValue: string;
+      valueKind: ReactEditableValueKind;
+    }) => {
+      const res = updateReactDefaultValueInFiles(files, edit);
+      if (!res.updated) return;
+      setHistory((prev) => pushHistoryState(prev, res.files, `Update ${edit.name} default`));
+      rebuildPreview(res.files, editorMode, selectedElement?.veId ?? null, entryHtmlPath);
+      showToast(`Updated ${edit.name} = ${edit.nextValue}`);
+    },
+    [files, editorMode, selectedElement?.veId, entryHtmlPath, rebuildPreview, showToast]
+  );
+
+  const handleUpdateMotionConfig = useCallback(
+    (nextConfig: NodeMotionConfig) => {
+      if (!selectedElement?.veId || !entryHtmlPath) {
+        showToast('Select an HTML element to configure keyframes');
+        return;
+      }
+      const htmlFile = files.find((f) => f.path === entryHtmlPath);
+      if (!htmlFile) return;
+
+      const ensured = ensureElementNodeAttr(
+        htmlFile.content,
+        selectedElement.veId,
+        selectedElement.veNode || undefined
+      );
+      if (!ensured.nodeId) return;
+
+      const targetCssPath = primaryCssFile ? primaryCssFile.path : 'styles.css';
+      const existingCssFile = files.find((f) => f.path === targetCssPath);
+      const updatedHtml = ensureStylesheetLinkInHtml(ensured.html, targetCssPath);
+      const nextCssContent = upsertNodeMotionInCss(
+        existingCssFile?.content ?? '',
+        ensured.nodeId,
+        nextConfig
+      );
+
+      const nextFiles = files.map((f) =>
+        f.path === entryHtmlPath
+          ? { ...f, content: updatedHtml }
+          : f.path === targetCssPath
+            ? { ...f, content: nextCssContent }
+            : f
+      );
+      if (!existingCssFile) {
+        nextFiles.push({
+          path: targetCssPath,
+          name: targetCssPath,
+          type: 'css',
+          content: nextCssContent,
+        });
+        nextFiles.sort((a, b) => a.path.localeCompare(b.path));
+      }
+
+      setHistory((prev) => pushHistoryState(prev, nextFiles, 'Update motion keyframes'));
+      postToIframe({ type: 'ASSIGN_VE_NODE', nodeId: ensured.nodeId }, 'all');
+      const animCss = extractAnimationSection(nextCssContent);
+      postToIframe({ type: 'LIVE_ANIMATION_CSS', cssText: animCss }, 'all');
+      postToIframe(
+        {
+          type: 'HOT_PATCH_CSS',
+          cssSources: { [targetCssPath]: nextCssContent },
+        },
+        'all'
+      );
+    },
+    [selectedElement, entryHtmlPath, files, primaryCssFile, postToIframe, showToast]
+  );
+
+  const handlePlayMotion = useCallback(() => {
+    postToIframe(
+      {
+        type: 'PLAY_ANIMATION',
+        veId: selectedElement?.veId ?? null,
+        rtId: selectedElement?.runtimeId ?? null,
+        uniqueSelector: selectedElement?.uniqueSelector ?? null,
+      },
+      'all'
+    );
+  }, [postToIframe, selectedElement]);
+
+  const handleToggleSyncScroll = useCallback(() => {
+    setSyncScroll((prev) => {
+      const next = !prev;
+      postToIframe({ type: 'SET_SYNC_SCROLL', enabled: next }, 'all');
+      return next;
+    });
+  }, [postToIframe]);
+
+  const handleStartCanvasReorder = useCallback(
+    (boardId?: ArtboardId, clientX?: number, clientY?: number) => {
+      if (!selectedElement?.veId) return;
+      postToIframe(
+        {
+          type: 'START_REORDER',
+          veId: selectedElement.veId,
+          rtId: selectedElement.runtimeId,
+          uniqueSelector: selectedElement.uniqueSelector,
+          clientX,
+          clientY,
+        },
+        boardId ?? activeArtboardRef.current
+      );
+    },
+    [selectedElement, postToIframe]
+  );
+
+  const handleCreateSitePage = useCallback(
+    (rawFilename: string) => {
+      const res = createNewPageInProjectFiles(files, rawFilename, primaryCssFile?.path ?? null);
+      if (!res.createdPath) {
+        if (res.error) showToast(res.error);
+        return { ok: false, error: res.error };
+      }
+      setHistory((prev) => pushHistoryState(prev, res.files, `Create page ${res.createdPath}`));
+      setActiveFilePath(res.createdPath);
+      setActivePreviewHtmlPath(res.createdPath);
+      setCenterTab('preview');
+      setSelectedElement(null);
+      rebuildPreview(res.files, editorMode, null, res.createdPath);
+      showToast(`Created page ${res.createdPath}`);
+      return { ok: true };
+    },
+    [files, primaryCssFile?.path, editorMode, rebuildPreview, showToast]
+  );
+
+  const handleDuplicateSitePage = useCallback(
+    (sourcePath: string) => {
+      const res = duplicatePageInProjectFiles(files, sourcePath);
+      if (!res.createdPath) {
+        if (res.error) showToast(res.error);
+        return;
+      }
+      setHistory((prev) => pushHistoryState(prev, res.files, `Duplicate ${sourcePath}`));
+      setActiveFilePath(res.createdPath);
+      setActivePreviewHtmlPath(res.createdPath);
+      setCenterTab('preview');
+      setSelectedElement(null);
+      rebuildPreview(res.files, editorMode, null, res.createdPath);
+      showToast(`Duplicated to ${res.createdPath}`);
+    },
+    [files, editorMode, rebuildPreview, showToast]
+  );
+
+  const handleRenameSitePage = useCallback(
+    (oldPath: string, nextFilename: string) => {
+      const res = renamePageInProjectFiles(files, oldPath, nextFilename);
+      if (!res.nextPath) {
+        if (res.error) showToast(res.error);
+        return { ok: false, error: res.error };
+      }
+      setHistory((prev) =>
+        pushHistoryState(prev, res.files, `Rename ${oldPath} → ${res.nextPath}`)
+      );
+      if (activeFilePath === oldPath) setActiveFilePath(res.nextPath);
+      const nextPreview = activePreviewHtmlPath === oldPath ? res.nextPath : activePreviewHtmlPath;
+      if (activePreviewHtmlPath === oldPath) setActivePreviewHtmlPath(res.nextPath);
+      rebuildPreview(res.files, editorMode, null, nextPreview);
+      showToast(`Renamed to ${res.nextPath}`);
+      return { ok: true };
+    },
+    [files, activeFilePath, activePreviewHtmlPath, editorMode, rebuildPreview, showToast]
+  );
+
+  const handleDeleteSitePage = useCallback(
+    (targetPath: string) => {
+      const res = deletePageFromProjectFiles(files, targetPath);
+      if (!res.deleted) {
+        if (res.error) showToast(res.error);
+        return;
+      }
+      setHistory((prev) => pushHistoryState(prev, res.files, `Delete page ${targetPath}`));
+      const nextEntry = res.fallbackHtmlPath;
+      if (activeFilePath === targetPath) setActiveFilePath(nextEntry);
+      if (activePreviewHtmlPath === targetPath) setActivePreviewHtmlPath(nextEntry);
+      setSelectedElement(null);
+      rebuildPreview(res.files, editorMode, null, nextEntry);
+      showToast(`Deleted ${targetPath}`);
+    },
+    [files, activeFilePath, activePreviewHtmlPath, editorMode, rebuildPreview, showToast]
+  );
+
+  const handleSyncHeaderFooterPages = useCallback(
+    (sourcePath: string, options: { syncHeader: boolean; syncFooter: boolean }) => {
+      const res = syncSharedHeaderFooterAcrossPages(files, sourcePath, options);
+      if (res.updatedCount === 0) {
+        showToast('No matching <header> or <footer> found to sync across other pages');
+        return;
+      }
+      setHistory((prev) =>
+        pushHistoryState(prev, res.files, `Sync navigation across ${res.updatedCount} page(s)`)
+      );
+      showToast(`Synced shared chrome to ${res.updatedCount} page(s)`);
+    },
+    [files, showToast]
   );
 
   // Drag-and-Drop or Click-to-Insert component from Elements tab or Ribbon
@@ -2378,6 +2803,29 @@ function AppInner() {
     [selectedElement, entryHtmlPath, activeHtmlFile, files, hotSyncIframe, postToIframe, showToast]
   );
 
+  const handleReorderDomNode = useCallback(
+    (sourceVeId: string, targetVeId: string, placement: DomReorderPlacement) => {
+      if (!entryHtmlPath || !activeHtmlFile) return;
+      const res = moveElementToTargetInHtml(
+        activeHtmlFile.content,
+        sourceVeId,
+        targetVeId,
+        placement
+      );
+      if (!res.moved) return;
+      const nextFiles = files.map((f) =>
+        f.path === entryHtmlPath ? { ...f, content: res.html } : f
+      );
+      setHistory((prev) => pushHistoryState(prev, nextFiles, 'Reorder element'));
+      hotSyncIframe(nextFiles, res.nextVeId ?? sourceVeId, entryHtmlPath);
+      showToast('Element reordered');
+    },
+    [entryHtmlPath, activeHtmlFile, files, hotSyncIframe, showToast]
+  );
+
+  const handleReorderDomNodeRef = useRef(handleReorderDomNode);
+  handleReorderDomNodeRef.current = handleReorderDomNode;
+
   const handleViewSelectedInCode = useCallback(() => {
     if (!selectedElement) return;
     const match = findElementSourceLocation(files, entryHtmlPath, selectedElement);
@@ -2559,6 +3007,12 @@ function AppInner() {
     if (history.past.length === 0) return;
     const nextState = undoHistoryState(history);
     setHistory(nextState);
+    if (
+      activePreviewHtmlPath &&
+      !nextState.present.files.some((f) => f.path === activePreviewHtmlPath)
+    ) {
+      setActivePreviewHtmlPath(findEntryHtmlPath(nextState.present.files));
+    }
     const keepVeId = selectedElement?.veId ?? null;
     const didHotPatch = hotSyncIframe(
       nextState.present.files,
@@ -2570,12 +3024,18 @@ function AppInner() {
       setSelectedElement(null);
     }
     showToast(`Undid: ${history.present.label}`);
-  }, [history, selectedElement, hotSyncIframe, showToast]);
+  }, [history, activePreviewHtmlPath, selectedElement, hotSyncIframe, showToast]);
 
   const handleRedo = useCallback(() => {
     if (history.future.length === 0) return;
     const nextState = redoHistoryState(history);
     setHistory(nextState);
+    if (
+      activePreviewHtmlPath &&
+      !nextState.present.files.some((f) => f.path === activePreviewHtmlPath)
+    ) {
+      setActivePreviewHtmlPath(findEntryHtmlPath(nextState.present.files));
+    }
     const keepVeId = selectedElement?.veId ?? null;
     const didHotPatch = hotSyncIframe(
       nextState.present.files,
@@ -2587,13 +3047,19 @@ function AppInner() {
       setSelectedElement(null);
     }
     showToast(`Redid: ${nextState.present.label}`);
-  }, [history, selectedElement, hotSyncIframe, showToast]);
+  }, [history, activePreviewHtmlPath, selectedElement, hotSyncIframe, showToast]);
 
   const handleJumpToHistoryIndex = useCallback(
     (targetIndex: number) => {
       const nextState = jumpToHistoryIndex(history, targetIndex);
       if (nextState === history) return;
       setHistory(nextState);
+      if (
+        activePreviewHtmlPath &&
+        !nextState.present.files.some((f) => f.path === activePreviewHtmlPath)
+      ) {
+        setActivePreviewHtmlPath(findEntryHtmlPath(nextState.present.files));
+      }
       const keepVeId = selectedElement?.veId ?? null;
       const didHotPatch = hotSyncIframe(
         nextState.present.files,
@@ -2606,7 +3072,7 @@ function AppInner() {
       }
       showToast(`Jumped to: ${nextState.present.label}`);
     },
-    [history, selectedElement, hotSyncIframe, showToast]
+    [history, activePreviewHtmlPath, selectedElement, hotSyncIframe, showToast]
   );
 
   const handleCancelAiEdit = useCallback(() => {
@@ -3084,6 +3550,7 @@ function AppInner() {
             commandPaletteOpen ||
             statsModalOpen ||
             globalFindReplaceOpen ||
+            deployModalOpen ||
             showStartHub,
           isTyping: isShortcutTypingTarget(e.target),
         }
@@ -3111,6 +3578,7 @@ function AppInner() {
     commandPaletteOpen,
     statsModalOpen,
     globalFindReplaceOpen,
+    deployModalOpen,
     showStartHub,
     executeShortcutAction,
   ]);
@@ -4033,10 +4501,10 @@ function AppInner() {
       if (tab === 'preview' && codeDirtyRef.current) {
         codeDirtyRef.current = false;
         setSelectedElement(null);
-        rebuildPreview(files, editorMode, null);
+        rebuildPreview(historyRef.current.present.files, editorMode, null);
       }
     },
-    [files, editorMode, rebuildPreview]
+    [editorMode, rebuildPreview]
   );
 
   const handleExportZip = useCallback(async () => {
@@ -4233,6 +4701,7 @@ function AppInner() {
             onOpenCommandPalette={() => setCommandPaletteOpen(true)}
             onOpenShortcuts={() => setShortcutsModalOpen(true)}
             onOpenProjectStats={() => setStatsModalOpen(true)}
+            onOpenDeploy={() => setDeployModalOpen(true)}
             overlapXray={overlapXray}
             onToggleOverlapXray={handleToggleOverlapXray}
             historyTimelineActive={!rightSidebarCollapsed && rightPanelTab === 'history'}
@@ -4342,6 +4811,10 @@ function AppInner() {
                   postToIframe({ type: 'CLEAR_DROP_TARGET' });
                 }}
                 onInsertComponent={handleInsertComponentButton}
+                projectFiles={files}
+                onUploadImageAsset={async (file) => {
+                  await handleUploadImageAsset(file);
+                }}
               />
             ) : (
               <FileExplorer
@@ -4381,6 +4854,16 @@ function AppInner() {
                   window.requestAnimationFrame(() => postToIframe({ type: 'REQUEST_RECT' }));
                 }}
                 onOpenProjectStats={() => setStatsModalOpen(true)}
+                onSwitchPage={(pagePath) => {
+                  setActiveFilePath(pagePath);
+                  setCenterTab('preview');
+                  handleSwitchPreviewPage(pagePath);
+                }}
+                onCreatePage={handleCreateSitePage}
+                onDuplicatePage={handleDuplicateSitePage}
+                onRenamePage={handleRenameSitePage}
+                onDeletePage={handleDeleteSitePage}
+                onSyncHeaderFooterPages={handleSyncHeaderFooterPages}
               />
             )}
             <div
@@ -4440,9 +4923,10 @@ function AppInner() {
           formatPainterActive={Boolean(copiedFormat)}
           onToggleFormatPainter={handleToggleFormatPainter}
           iframeRef={iframeRef}
-          onRefreshPreview={() =>
-            rebuildPreview(files, editorMode, selectedElement?.veId ?? null, entryHtmlPath)
-          }
+          onRefreshPreview={() => {
+            setPreviewKey((k) => k + 1);
+            rebuildPreview(files, editorMode, selectedElement?.veId ?? null, entryHtmlPath);
+          }}
           onPreviewResizeStyle={handlePreviewStyle}
           onCommitResizeStyle={handleCommitFormattingStyle}
           onCommitFormattingStyle={handleCommitFormattingStyle}
@@ -4462,6 +4946,11 @@ function AppInner() {
           overlapXray={overlapXray}
           layoutIssues={layoutIssues}
           onAutoFixLayoutIssue={handleAutoFixLayoutIssue}
+          studioTheme={studioTheme}
+          syncScroll={syncScroll}
+          onToggleSyncScroll={handleToggleSyncScroll}
+          artboardOverrideCounts={artboardOverrideCounts}
+          onStartCanvasReorder={handleStartCanvasReorder}
           aiCopilot={aiCopilot}
         />
 
@@ -4584,6 +5073,15 @@ function AppInner() {
               onPreviewRootVar={handlePreviewRootVar}
               onCommitRootVar={handleCommitRootVar}
               onDeleteRootVar={handleDeleteRootVar}
+              onBatchUpdateRootVars={handleBatchUpdateRootVars}
+              onReorderDomNode={handleReorderDomNode}
+              interactionState={interactionState}
+              onPreviewInteractionState={handlePreviewInteractionState}
+              componentInsights={componentInsights}
+              onUpdateReactDefault={handleUpdateReactDefault}
+              nodeMotionConfig={nodeMotionConfig}
+              onUpdateMotionConfig={handleUpdateMotionConfig}
+              onPlayMotion={handlePlayMotion}
               history={history}
               onUndoHistory={handleUndo}
               onRedoHistory={handleRedo}
@@ -4628,6 +5126,7 @@ function AppInner() {
           }
         }}
         onOpenGithub={() => setGithubCommitModalOpen(true)}
+        onOpenDeploy={() => setDeployModalOpen(true)}
         onOpenHistoryTimeline={handleOpenHistoryTimeline}
         onExportZip={() => void handleExportZip()}
         onExportJson={handleExportJson}
@@ -4669,6 +5168,16 @@ function AppInner() {
           setActiveFilePath(path);
           setCenterTab('code');
         }}
+      />
+
+      <DeployModal
+        isOpen={deployModalOpen}
+        onClose={() => setDeployModalOpen(false)}
+        files={files}
+        projectName={projectName}
+        connectedRepoUrl={githubConnection.repoUrl}
+        githubSessionToken={githubSessionToken}
+        githubPat={githubToken}
       />
 
       <ShortcutsModal

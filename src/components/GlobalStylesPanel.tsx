@@ -1,6 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Palette, Plus, Trash2 } from 'lucide-react';
+import { Check, Copy, Download, Palette, Plus, Sparkles, SwatchBook, Trash2 } from 'lucide-react';
 import { parseRootCssVariables } from '../utils/cssVariables';
+import {
+  COLOR_SHADE_STOPS,
+  DESIGN_SYSTEM_PRESETS,
+  exportDesignTokens,
+  generateColorScaleFromHex,
+} from '../utils/designTokens';
 import { cssColorToHex } from '../utils/htmlSync';
 
 interface GlobalStylesPanelProps {
@@ -8,15 +14,17 @@ interface GlobalStylesPanelProps {
   cssContent: string;
   onPreviewRootVar: (name: string, value: string) => void;
   onCommitRootVar: (name: string, value: string, label: string) => void;
+  onBatchUpdateRootVars?: (tokens: Record<string, string>, label: string) => void;
   onDeleteRootVar: (name: string) => void;
 }
 
 const FONT_STACK_PRESETS = [
+  { label: 'Plus Jakarta Sans', value: '"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif' },
+  { label: 'Manrope', value: '"Manrope", -apple-system, BlinkMacSystemFont, sans-serif' },
+  { label: 'Bricolage Grotesque', value: '"Bricolage Grotesque", -apple-system, BlinkMacSystemFont, sans-serif' },
   { label: 'System Sans', value: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif' },
-  { label: 'Segoe UI (Office)', value: '"Segoe UI", Tahoma, Geneva, Verdana, sans-serif' },
   { label: 'Georgia Serif', value: 'Georgia, "Times New Roman", serif' },
-  { label: 'Calibri / Arial', value: 'Calibri, Arial, Helvetica, sans-serif' },
-  { label: 'Monospace', value: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
+  { label: 'Monospace', value: '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace' },
 ];
 
 export const GlobalStylesPanel: React.FC<GlobalStylesPanelProps> = ({
@@ -24,12 +32,18 @@ export const GlobalStylesPanel: React.FC<GlobalStylesPanelProps> = ({
   cssContent,
   onPreviewRootVar,
   onCommitRootVar,
+  onBatchUpdateRootVars,
   onDeleteRootVar,
 }) => {
   const variables = useMemo(() => parseRootCssVariables(cssContent), [cssContent]);
   const [draftValues, setDraftValues] = useState<Record<string, string>>({});
   const [newVarName, setNewVarName] = useState('');
   const [newVarValue, setNewVarValue] = useState('#2563eb');
+  const [rampBaseHex, setRampBaseHex] = useState('#2563eb');
+  const [rampPrefix, setRampPrefix] = useState('brand');
+  const [exportFormat, setExportFormat] = useState<'css' | 'tailwind' | 'json'>('css');
+  const [showExporter, setShowExporter] = useState(false);
+  const [copiedTokens, setCopiedTokens] = useState(false);
   const commitTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -48,6 +62,12 @@ export const GlobalStylesPanel: React.FC<GlobalStylesPanelProps> = ({
     };
   }, []);
 
+  const colorScale = useMemo(() => generateColorScaleFromHex(rampBaseHex), [rampBaseHex]);
+  const exportedOutput = useMemo(
+    () => exportDesignTokens(variables, exportFormat),
+    [variables, exportFormat]
+  );
+
   const scheduleColorCommit = (name: string, value: string) => {
     setDraftValues((prev) => ({ ...prev, [name]: value }));
     onPreviewRootVar(name, value);
@@ -60,6 +80,33 @@ export const GlobalStylesPanel: React.FC<GlobalStylesPanelProps> = ({
     }, 180);
   };
 
+  const applyBatchTokens = (tokens: Record<string, string>, label: string) => {
+    for (const [name, value] of Object.entries(tokens)) {
+      onPreviewRootVar(name, value);
+    }
+    if (onBatchUpdateRootVars) {
+      onBatchUpdateRootVars(tokens, label);
+    } else {
+      for (const [name, value] of Object.entries(tokens)) {
+        onCommitRootVar(name, value, label);
+      }
+    }
+  };
+
+  const handleApplyShadeRamp = () => {
+    const cleanPrefix =
+      rampPrefix
+        .trim()
+        .toLowerCase()
+        .replace(/^--+/, '')
+        .replace(/[^a-z0-9-]+/g, '-') || 'brand';
+    const tokens: Record<string, string> = {};
+    for (const stop of COLOR_SHADE_STOPS) {
+      tokens[`--${cleanPrefix}-${stop}`] = colorScale[stop];
+    }
+    applyBatchTokens(tokens, `Generate --${cleanPrefix} 50-900 color scale`);
+  };
+
   const handleAddVar = (e: React.FormEvent) => {
     e.preventDefault();
     const raw = newVarName.trim();
@@ -70,11 +117,34 @@ export const GlobalStylesPanel: React.FC<GlobalStylesPanelProps> = ({
     setNewVarName('');
   };
 
+  const handleCopyExport = async () => {
+    try {
+      await navigator.clipboard.writeText(exportedOutput);
+      setCopiedTokens(true);
+      window.setTimeout(() => setCopiedTokens(false), 1800);
+    } catch {
+      // Ignore clipboard failures in restricted environments
+    }
+  };
+
+  const handleDownloadExport = () => {
+    const ext = exportFormat === 'json' ? 'json' : 'css';
+    const blob = new Blob([exportedOutput], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `design-tokens.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[var(--studio-surface)]">
       <div className="px-4 py-3 border-b border-[var(--studio-border)] bg-[var(--studio-surface)] flex items-center justify-between shrink-0">
         <div className="min-w-0">
-          <h2 className="studio-section-header">:root Theme Variables</h2>
+          <h2 className="studio-section-header">Design System Studio</h2>
           <p className="text-[12px] text-[var(--studio-muted)] font-mono-tabular truncate mt-0.5">
             {cssPath || 'styles.css (will be created)'}
           </p>
@@ -82,12 +152,103 @@ export const GlobalStylesPanel: React.FC<GlobalStylesPanelProps> = ({
         <Palette className="w-4 h-4 text-cyan-600 dark:text-cyan-400 shrink-0" strokeWidth={1.5} />
       </div>
 
-      <div className="flex-1 overflow-y-auto builder-scroll p-4 space-y-4">
+      <div className="flex-1 overflow-y-auto builder-scroll p-3.5 space-y-4">
+        {/* Curated Theme Presets */}
+        <section className="space-y-2">
+          <div className="flex items-center justify-between">
+            <h3 className="studio-section-header flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
+              Theme Presets
+            </h3>
+            <span className="text-[10.5px] text-[var(--studio-muted-soft)]">One-click palette</span>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {DESIGN_SYSTEM_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => applyBatchTokens(preset.tokens, `Apply ${preset.name} theme`)}
+                title={preset.tagline}
+                className="p-2 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-elevated)] hover:bg-[var(--studio-hover)] hover:border-indigo-500/50 text-left space-y-1.5 cursor-pointer transition-colors"
+              >
+                <div className="flex items-center gap-1">
+                  {[
+                    preset.tokens['--bg-canvas'],
+                    preset.tokens['--accent-color'],
+                    preset.tokens['--text-primary'],
+                  ].map((swatch, idx) => (
+                    <span
+                      key={idx}
+                      className="w-3 h-3 rounded-sm border border-black/15"
+                      style={{ backgroundColor: swatch }}
+                      aria-hidden="true"
+                    />
+                  ))}
+                </div>
+                <div className="text-[11.5px] font-semibold text-[var(--studio-text-strong)] truncate">
+                  {preset.name}
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        {/* 50-900 Color Scale Ramp Generator */}
+        <section className="p-2.5 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-elevated)] space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="studio-section-header flex items-center gap-1.5">
+              <SwatchBook className="w-3.5 h-3.5 text-cyan-500" />
+              50–900 Color Scale
+            </h3>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <label
+              className="relative w-7 h-7 rounded-md border border-[var(--studio-border-strong)] shrink-0 overflow-hidden cursor-pointer"
+              style={{ backgroundColor: rampBaseHex }}
+              title="Pick base 500 color"
+            >
+              <input
+                type="color"
+                aria-label="Base 500 color for scale generator"
+                value={rampBaseHex}
+                onChange={(e) => setRampBaseHex(e.target.value)}
+                className="absolute inset-0 opacity-0 cursor-pointer"
+              />
+            </label>
+            <input
+              type="text"
+              aria-label="Token prefix name"
+              value={rampPrefix}
+              onChange={(e) => setRampPrefix(e.target.value)}
+              placeholder="brand"
+              className="flex-1 min-w-0 h-7 px-2 rounded-md bg-[var(--studio-input)] border border-[var(--studio-border)] text-[11.5px] font-mono text-[var(--studio-text)] focus:outline-none focus:border-indigo-500"
+            />
+            <button
+              type="button"
+              onClick={handleApplyShadeRamp}
+              className="h-7 px-2.5 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Generate
+            </button>
+          </div>
+          <div className="grid grid-cols-10 gap-0.5 pt-0.5">
+            {COLOR_SHADE_STOPS.map((stop) => (
+              <div
+                key={stop}
+                title={`--${rampPrefix}-${stop}: ${colorScale[stop]}`}
+                className="h-5 rounded-[3px] border border-black/10"
+                style={{ backgroundColor: colorScale[stop] }}
+              />
+            ))}
+          </div>
+        </section>
+
+        {/* Active :root Tokens List */}
         {variables.length === 0 ? (
           <div className="rounded-xl border border-[var(--studio-border)] bg-[var(--studio-elevated)] studio-card-highlight p-4 text-center space-y-1.5">
             <p className="text-[12.5px] font-medium text-[var(--studio-text)]">No :root CSS variables found</p>
             <p className="text-[11.5px] text-[var(--studio-muted)] leading-relaxed">
-              Add a CSS custom property below to define global theme tokens across your project.
+              Apply a preset above or add a CSS custom property below to define global design tokens.
             </p>
           </div>
         ) : (
@@ -225,6 +386,67 @@ export const GlobalStylesPanel: React.FC<GlobalStylesPanelProps> = ({
             })}
           </div>
         )}
+
+        {/* Export Tokens Drawer */}
+        <section className="pt-3 border-t border-[var(--studio-border)] space-y-2">
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => setShowExporter((v) => !v)}
+              className="studio-section-header hover:text-[var(--studio-text-strong)] cursor-pointer"
+            >
+              Export Design Tokens {showExporter ? '▾' : '▸'}
+            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={handleCopyExport}
+                className="h-6 px-2 rounded border border-[var(--studio-border)] bg-[var(--studio-elevated)] hover:bg-[var(--studio-hover)] text-[10.5px] font-medium text-[var(--studio-text)] inline-flex items-center gap-1 cursor-pointer"
+              >
+                {copiedTokens ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                <span>{copiedTokens ? 'Copied' : 'Copy'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadExport}
+                aria-label="Download exported tokens"
+                className="h-6 px-2 rounded border border-[var(--studio-border)] bg-[var(--studio-elevated)] hover:bg-[var(--studio-hover)] text-[10.5px] font-medium text-[var(--studio-text)] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Download className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+
+          {showExporter && (
+            <div className="space-y-1.5">
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: 'css', label: 'CSS :root' },
+                    { id: 'tailwind', label: 'Tailwind @theme' },
+                    { id: 'json', label: 'JSON' },
+                  ] as const
+                ).map((fmt) => (
+                  <button
+                    key={fmt.id}
+                    type="button"
+                    onClick={() => setExportFormat(fmt.id)}
+                    className={`h-6 rounded text-[10.5px] font-medium cursor-pointer ${
+                      exportFormat === fmt.id
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-[var(--studio-elevated)] border border-[var(--studio-border)] text-[var(--studio-muted)]'
+                    }`}
+                  >
+                    {fmt.label}
+                  </button>
+                ))}
+              </div>
+              <pre className="p-2 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-bg)] text-[10.5px] font-mono text-[var(--studio-text)] max-h-36 overflow-auto builder-scroll">
+                {exportedOutput}
+              </pre>
+            </div>
+          )}
+        </section>
 
         {/* Add Variable Form */}
         <form

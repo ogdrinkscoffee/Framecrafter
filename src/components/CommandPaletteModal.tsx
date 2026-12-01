@@ -18,6 +18,7 @@ import {
   Plus,
   Redo2,
   Replace,
+  Rocket,
   Search,
   Shapes,
   Type,
@@ -61,6 +62,7 @@ interface CommandPaletteModalProps {
   onOpenHistoryTimeline?: () => void;
   onToggleComponentLibrary?: () => void;
   onOpenGithub: () => void;
+  onOpenDeploy?: () => void;
   onExportZip: () => void;
   onExportJson?: () => void;
   onExportPngSnapshot?: () => void;
@@ -91,6 +93,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onOpenHistoryTimeline,
   onToggleComponentLibrary,
   onOpenGithub,
+  onOpenDeploy,
   onExportZip,
   onExportJson,
   onExportPngSnapshot,
@@ -234,6 +237,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         icon: <GitBranch className="w-3.5 h-3.5 text-emerald-400" strokeWidth={1.5} />,
         run: onOpenGithub,
       },
+      ...(onOpenDeploy
+        ? [
+            {
+              id: 'act-deploy',
+              group: 'Actions' as const,
+              label: 'Cloud Deploy & Production Export',
+              detail: 'Publish to GitHub Pages, Netlify, Vercel, or download dist.zip',
+              icon: <Rocket className="w-3.5 h-3.5 text-emerald-400" strokeWidth={1.5} />,
+              run: onOpenDeploy,
+            },
+          ]
+        : []),
       {
         id: 'act-shortcuts',
         group: 'Actions',
@@ -336,6 +351,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     onOpenHistoryTimeline,
     onToggleComponentLibrary,
     onOpenGithub,
+    onOpenDeploy,
     onOpenShortcuts,
     onExportZip,
     onExportJson,

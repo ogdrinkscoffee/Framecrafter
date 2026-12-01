@@ -212,3 +212,66 @@ export async function editElementWithGemini(
     };
   }
 }
+
+export async function generateAppWithGemini(promptText: string): Promise<{
+  ok: boolean;
+  projectTitle?: string;
+  files?: Array<{ path: string; name: string; type: string; content: string }>;
+  error?: string;
+  status?: number;
+}> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim() || '';
+  if (!apiKey) {
+    return { ok: false, status: 503, error: 'GEMINI_API_KEY is not configured on the server.' };
+  }
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: { 'User-Agent': 'aistudio-build' },
+      timeout: 35000,
+    },
+  });
+
+  try {
+    const response = await ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents: `Generate a complete multi-file web app based on this prompt: "${promptText}". Return a JSON object with projectTitle (string) and files (array of objects with path, name, type ('html', 'css', 'js', 'json', 'tsx'), and content).`,
+      config: {
+        systemInstruction: 'You are Framecraft Multi-File App Generator. Return valid JSON containing projectTitle and an array of files (index.html, src/App.tsx, src/index.css, package.json).',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            projectTitle: { type: Type.STRING },
+            files: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  path: { type: Type.STRING },
+                  name: { type: Type.STRING },
+                  type: { type: Type.STRING },
+                  content: { type: Type.STRING },
+                },
+                required: ['path', 'name', 'type', 'content'],
+              },
+            },
+          },
+          required: ['projectTitle', 'files'],
+        },
+      },
+    });
+
+    const raw = (response.text ?? '').trim();
+    if (!raw) return { ok: false, status: 502, error: 'Empty response from Gemini' };
+    const parsed = JSON.parse(raw) as { projectTitle?: string; files?: Array<{ path: string; name: string; type: string; content: string }> };
+    if (!parsed.files || !Array.isArray(parsed.files)) {
+      return { ok: false, status: 502, error: 'Invalid file structure returned' };
+    }
+    return { ok: true, projectTitle: parsed.projectTitle || 'AI Generated App', files: parsed.files };
+  } catch (err) {
+    return { ok: false, status: 502, error: err instanceof Error ? err.message : 'Generation failed' };
+  }
+}
+

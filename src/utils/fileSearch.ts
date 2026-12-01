@@ -1,4 +1,5 @@
 import type { FileSearchLineMatch, FileSearchResult, ProjectFile } from '../types/editor';
+import { isBinaryDataUrl } from './projectStats';
 
 export function searchProjectFiles(
   files: ProjectFile[],
@@ -21,18 +22,20 @@ export function searchProjectFiles(
     const filenameMatch =
       file.path.toLowerCase().includes(query) || file.name.toLowerCase().includes(query);
 
-    const lines = file.content.split(/\r?\n/);
     const lineMatches: FileSearchLineMatch[] = [];
     let totalLineMatches = 0;
 
-    for (let i = 0; i < lines.length; i++) {
-      if (lines[i].toLowerCase().includes(query)) {
-        totalLineMatches++;
-        if (lineMatches.length < maxLineMatchesPerFile) {
-          lineMatches.push({
-            lineNumber: i + 1,
-            lineText: lines[i].trim(),
-          });
+    if (!isBinaryDataUrl(file.content)) {
+      const lines = file.content.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].toLowerCase().includes(query)) {
+          totalLineMatches++;
+          if (lineMatches.length < maxLineMatchesPerFile) {
+            lineMatches.push({
+              lineNumber: i + 1,
+              lineText: lines[i].trim(),
+            });
+          }
         }
       }
     }

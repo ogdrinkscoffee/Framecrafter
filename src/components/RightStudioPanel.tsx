@@ -20,6 +20,9 @@ import { PlatformConfigPanel } from './PlatformConfigPanel';
 import type { RepoTarget } from '../utils/repoTargets';
 import type { SvgShapeHtmlPatch } from '../utils/htmlSync';
 import type { AiElementCopilotControls } from './AiElementBar';
+import type { DomReorderPlacement } from './DomOutlineTree';
+import type { PreviewInteractionState, ReactComponentInsight, ReactEditableValueKind } from '../utils/reactPropsParser';
+import type { NodeMotionConfig } from '../utils/animationPresets';
 import {
   DuotoneElementsIcon,
   DuotoneInspectorIcon,
@@ -87,6 +90,25 @@ interface RightStudioPanelProps {
   onPreviewRootVar: (name: string, value: string) => void;
   onCommitRootVar: (name: string, value: string, label: string) => void;
   onDeleteRootVar: (name: string) => void;
+  onBatchUpdateRootVars?: (updates: Record<string, string>, label: string) => void;
+  onReorderDomNode?: (
+    sourceVeId: string,
+    targetVeId: string,
+    placement: DomReorderPlacement
+  ) => void;
+  interactionState?: PreviewInteractionState;
+  onPreviewInteractionState?: (state: PreviewInteractionState) => void;
+  componentInsights?: ReactComponentInsight[];
+  onUpdateReactDefault?: (edit: {
+    filePath: string;
+    kind: 'prop' | 'state';
+    name: string;
+    nextValue: string;
+    valueKind: ReactEditableValueKind;
+  }) => void;
+  nodeMotionConfig?: NodeMotionConfig;
+  onUpdateMotionConfig?: (config: NodeMotionConfig) => void;
+  onPlayMotion?: () => void;
   history: HistoryState;
   onUndoHistory: () => void;
   onRedoHistory: () => void;
@@ -193,6 +215,15 @@ export const RightStudioPanel: React.FC<RightStudioPanelProps> = ({
   onPreviewRootVar,
   onCommitRootVar,
   onDeleteRootVar,
+  onBatchUpdateRootVars,
+  onReorderDomNode,
+  interactionState,
+  onPreviewInteractionState,
+  componentInsights,
+  onUpdateReactDefault,
+  nodeMotionConfig,
+  onUpdateMotionConfig,
+  onPlayMotion,
   history,
   onUndoHistory,
   onRedoHistory,
@@ -287,6 +318,13 @@ export const RightStudioPanel: React.FC<RightStudioPanelProps> = ({
           onToggleVisibility={onToggleVisibility}
           onViewInCode={onViewInCode}
           onHoverSpacing={onHoverSpacing}
+          interactionState={interactionState}
+          onPreviewInteractionState={onPreviewInteractionState}
+          componentInsights={componentInsights}
+          onUpdateReactDefault={onUpdateReactDefault}
+          nodeMotionConfig={nodeMotionConfig}
+          onUpdateMotionConfig={onUpdateMotionConfig}
+          onPlayMotion={onPlayMotion}
           aiCopilot={aiCopilot}
         />
       )}
@@ -298,6 +336,7 @@ export const RightStudioPanel: React.FC<RightStudioPanelProps> = ({
           selectedNodeKey={selectedElement ? selectedElement.veId || selectedElement.runtimeId : null}
           onSelectDomNode={onSelectDomNode}
           onHoverDomNode={onHoverDomNode}
+          onReorderDomNode={onReorderDomNode}
           onDragStartComponent={onDragStartComponent}
           onDragEndComponent={onDragEndComponent}
           onInsertComponent={onInsertComponent}
@@ -322,6 +361,7 @@ export const RightStudioPanel: React.FC<RightStudioPanelProps> = ({
           onPreviewRootVar={onPreviewRootVar}
           onCommitRootVar={onCommitRootVar}
           onDeleteRootVar={onDeleteRootVar}
+          onBatchUpdateRootVars={onBatchUpdateRootVars}
         />
       )}
 

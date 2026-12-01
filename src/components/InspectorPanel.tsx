@@ -63,8 +63,17 @@ import {
   getRuntimeDeviceVisibilityFromCss,
   getRuntimeStyleOverridesFromCss,
 } from '../utils/reactVisualSync';
+import {
+  INTERACTIVE_PSEUDO_STATES,
+  type PreviewInteractionState,
+  type ReactComponentInsight,
+  type ReactEditableValueKind,
+} from '../utils/reactPropsParser';
+import { DEFAULT_NODE_MOTION, type NodeMotionConfig } from '../utils/animationPresets';
 import { AiElementBar, type AiElementCopilotControls } from './AiElementBar';
+import { MotionInspectorSection } from './MotionInspectorSection';
 import { HoverIconButton } from './StudioPrimitives';
+import { TailwindClassEditor } from './TailwindClassEditor';
 
 interface InspectorPanelProps {
   selectedElement: SelectedElementInfo | null;
@@ -106,6 +115,19 @@ interface InspectorPanelProps {
   onToggleVisibility: () => void;
   onViewInCode: () => void;
   onHoverSpacing: (kind: 'margin' | 'padding' | null) => void;
+  interactionState?: PreviewInteractionState;
+  onPreviewInteractionState?: (state: PreviewInteractionState) => void;
+  componentInsights?: ReactComponentInsight[];
+  onUpdateReactDefault?: (edit: {
+    filePath: string;
+    kind: 'prop' | 'state';
+    name: string;
+    nextValue: string;
+    valueKind: ReactEditableValueKind;
+  }) => void;
+  nodeMotionConfig?: NodeMotionConfig;
+  onUpdateMotionConfig?: (config: NodeMotionConfig) => void;
+  onPlayMotion?: () => void;
   aiCopilot: AiElementCopilotControls;
 }
 
@@ -154,6 +176,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onToggleVisibility,
   onViewInCode,
   onHoverSpacing,
+  interactionState = 'none',
+  onPreviewInteractionState,
+  componentInsights = [],
+  onUpdateReactDefault,
+  nodeMotionConfig = DEFAULT_NODE_MOTION,
+  onUpdateMotionConfig,
+  onPlayMotion,
   aiCopilot,
 }) => {
   const [textDraft, setTextDraft] = useState('');
@@ -1394,6 +1423,22 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               Mobile
             </button>
           </div>
+        </section>
+
+        {/* Classes & Tailwind Utility Tokens */}
+        <section className="space-y-2 pb-4 border-b border-[var(--studio-border)]">
+          <div className="flex items-center justify-between">
+            <h3 className="studio-section-header">Classes &amp; Tailwind</h3>
+            <span className="text-[11px] font-mono-tabular text-[var(--studio-muted-soft)]">
+              class
+            </span>
+          </div>
+          <TailwindClassEditor
+            classNameValue={selectedElement.className || ''}
+            onCommitClassName={(nextCls, label) =>
+              onCommitAttributes({ class: nextCls || null }, label)
+            }
+          />
         </section>
 
         {/* Text Content */}
@@ -3064,6 +3109,148 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     );
                   })}
                 </div>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Motion & Micro-Interactions Timeline */}
+        {onUpdateMotionConfig && onPlayMotion && (
+          <section className="space-y-2.5 pb-4 border-b border-[var(--studio-border)]">
+            <div className="flex items-center justify-between">
+              <h3 className="studio-section-header">Motion &amp; Keyframes</h3>
+              <span className="text-[11px] text-[var(--studio-muted-soft)]">CSS</span>
+            </div>
+            <MotionInspectorSection
+              hasSelection={Boolean(selectedElement)}
+              config={nodeMotionConfig}
+              onChange={onUpdateMotionConfig}
+              onPlayAnimation={onPlayMotion}
+            />
+          </section>
+        )}
+
+        {/* Interactive Pseudo-State Simulator & React Props/State */}
+        <section className="space-y-3 pb-2" data-testid="interaction-state-section">
+          <div className="flex items-center justify-between">
+            <h3 className="studio-section-header">Interaction State &amp; Props</h3>
+            <span className="text-[11px] text-[var(--studio-muted-soft)]">Live preview</span>
+          </div>
+
+          {onPreviewInteractionState && (
+            <div
+              role="group"
+              aria-label="Preview pseudo-state"
+              className="grid grid-cols-5 gap-1 p-0.5 rounded-lg bg-[var(--studio-bg)] border border-[var(--studio-border)]"
+            >
+              {INTERACTIVE_PSEUDO_STATES.map((item) => {
+                const active = interactionState === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onPreviewInteractionState(item.id)}
+                    className={`h-6 rounded-md font-mono-tabular text-[10px] font-medium studio-pressable cursor-pointer truncate px-1 ${
+                      active
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-[var(--studio-muted)] hover:text-[var(--studio-text-strong)] hover:bg-[var(--studio-elevated)]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {componentInsights.length > 0 && onUpdateReactDefault && (
+            <div className="space-y-2 pt-1">
+              <div className="text-[11px] font-medium text-[var(--studio-muted)]">
+                React Component Defaults ({componentInsights.length})
+              </div>
+              <div className="space-y-2 max-h-56 overflow-y-auto builder-scroll pr-0.5">
+                {componentInsights.slice(0, 6).map((comp) => (
+                  <div
+                    key={comp.filePath}
+                    className="rounded-lg border border-[var(--studio-border)] bg-[var(--studio-input)] p-2 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono-tabular text-[11px] font-semibold text-indigo-600 dark:text-indigo-300 truncate">
+                        &lt;{comp.componentName} /&gt;
+                      </span>
+                      <span className="font-mono-tabular text-[10px] text-[var(--studio-muted-soft)] truncate">
+                        {comp.filePath.split('/').pop()}
+                      </span>
+                    </div>
+                    <div className="space-y-1">
+                      {comp.bindings.slice(0, 6).map((b) => (
+                        <div
+                          key={`${comp.filePath}:${b.kind}:${b.name}`}
+                          className="flex items-center justify-between gap-2 text-[11px]"
+                        >
+                          <span className="font-mono-tabular text-[var(--studio-text-strong)] truncate">
+                            {b.kind === 'state' ? `${b.name}` : b.name}
+                          </span>
+                          {b.valueKind === 'boolean' ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateReactDefault({
+                                  filePath: comp.filePath,
+                                  kind: b.kind,
+                                  name: b.name,
+                                  nextValue: b.defaultValue === 'true' ? 'false' : 'true',
+                                  valueKind: 'boolean',
+                                })
+                              }
+                              className={`h-6 px-2 rounded border font-mono-tabular text-[10.5px] cursor-pointer ${
+                                b.defaultValue === 'true'
+                                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : 'border-[var(--studio-border)] bg-[var(--studio-surface)] text-[var(--studio-muted)]'
+                              }`}
+                            >
+                              {b.defaultValue}
+                            </button>
+                          ) : (
+                            <input
+                              type={b.valueKind === 'number' ? 'number' : 'text'}
+                              defaultValue={b.defaultValue}
+                              aria-label={`${comp.componentName} ${b.name}`}
+                              onBlur={(e) => {
+                                const v = e.target.value;
+                                if (v !== b.defaultValue) {
+                                  onUpdateReactDefault({
+                                    filePath: comp.filePath,
+                                    kind: b.kind,
+                                    name: b.name,
+                                    nextValue: v,
+                                    valueKind: b.valueKind,
+                                  });
+                                }
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  const v = (e.target as HTMLInputElement).value;
+                                  if (v !== b.defaultValue) {
+                                    onUpdateReactDefault({
+                                      filePath: comp.filePath,
+                                      kind: b.kind,
+                                      name: b.name,
+                                      nextValue: v,
+                                      valueKind: b.valueKind,
+                                    });
+                                  }
+                                }
+                              }}
+                              className="w-28 h-6 rounded bg-[var(--studio-surface)] border border-[var(--studio-border)] px-1.5 font-mono-tabular text-[11px] text-[var(--studio-text-strong)] focus:outline-none focus:border-indigo-500"
+                            />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           )}

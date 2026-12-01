@@ -1,12 +1,19 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronDown, ChevronRight, Layers } from 'lucide-react';
+import { ChevronDown, ChevronRight, GripVertical, Layers } from 'lucide-react';
 import type { DomTreeNode } from '../types/editor';
+
+export type DomReorderPlacement = 'before' | 'after' | 'inside';
 
 interface DomOutlineTreeProps {
   nodes: DomTreeNode[];
   selectedNodeKey: string | null;
   onSelectNode: (nodeId: string) => void;
   onHoverNode: (nodeId: string | null) => void;
+  onReorderNode?: (
+    sourceVeId: string,
+    targetVeId: string,
+    placement: DomReorderPlacement
+  ) => void;
 }
 
 function collectAncestorKeys(
@@ -27,13 +34,33 @@ function collectAncestorKeys(
   return null;
 }
 
+function isNodeDescendant(node: DomTreeNode, targetVeId: string): boolean {
+  if (node.veId === targetVeId) return true;
+  return node.children.some((child) => isNodeDescendant(child, targetVeId));
+}
+
+function findNodeByVeId(nodes: DomTreeNode[], veId: string): DomTreeNode | null {
+  for (const node of nodes) {
+    if (node.veId === veId) return node;
+    const found = findNodeByVeId(node.children, veId);
+    if (found) return found;
+  }
+  return null;
+}
+
 export const DomOutlineTree: React.FC<DomOutlineTreeProps> = ({
   nodes,
   selectedNodeKey,
   onSelectNode,
   onHoverNode,
+  onReorderNode,
 }) => {
   const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
+  const [dragSourceVeId, setDragSourceVeId] = useState<string | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<{
+    targetVeId: string;
+    placement: DomReorderPlacement;
+  } | null>(null);
 
   // Auto-expand ancestor branches when user selects an element on the Live Canvas
   useEffect(() => {
@@ -55,6 +82,13 @@ export const DomOutlineTree: React.FC<DomOutlineTreeProps> = ({
 
   const toggleNode = (nodeKey: string) => {
     setCollapsedMap((prev) => ({ ...prev, [nodeKey]: !prev[nodeKey] }));
+  };
+
+  const canDropOnto = (sourceVeId: string | null, targetVeId: string | null): boolean => {
+    if (!sourceVeId || !targetVeId || sourceVeId === targetVeId) return false;
+    const sourceNode = findNodeByVeId(nodes, sourceVeId);
+    if (!sourceNode) return true;
+    return !isNodeDescendant(sourceNode, targetVeId);
   };
 
   return (
@@ -86,9 +120,26 @@ export const DomOutlineTree: React.FC<DomOutlineTreeProps> = ({
               depth={0}
               selectedNodeKey={selectedNodeKey}
               collapsedMap={collapsedMap}
+              dragSourceVeId={dragSourceVeId}
+              dropIndicator={dropIndicator}
+              canReorder={Boolean(onReorderNode)}
+              canDropOnto={canDropOnto}
               onToggle={toggleNode}
               onSelectNode={onSelectNode}
               onHoverNode={onHoverNode}
+              onDragStartNode={(veId) => setDragSourceVeId(veId)}
+              onDragEndNode={() => {
+                setDragSourceVeId(null);
+                setDropIndicator(null);
+              }}
+              onUpdateDropIndicator={(targetVeId, placement) =>
+                setDropIndicator({ targetVeId, placement })
+              }
+              onCommitReorder={(sourceVeId, targetVeId, placement) => {
+                setDragSourceVeId(null);
+                setDropIndicator(null);
+                onReorderNode?.(sourceVeId, targetVeId, placement);
+              }}
             />
           ))}
         </div>
@@ -102,9 +153,17 @@ interface TreeBranchProps {
   depth: number;
   selectedNodeKey: string | null;
   collapsedMap: Record<string, boolean>;
+  dragSourceVeId: string | null;
+  dropIndicator: { targetVeId: string; placement: DomReorderPlacement } | null;
+  canReorder: boolean;
+  canDropOnto: (sourceVeId: string | null, targetVeId: string | null) => boolean;
   onToggle: (nodeKey: string) => void;
   onSelectNode: (nodeId: string) => void;
   onHoverNode: (nodeId: string | null) => void;
+  onDragStartNode: (veId: string) => void;
+  onDragEndNode: () => void;
+  onUpdateDropIndicator: (targetVeId: string, placement: DomReorderPlacement) => void;
+  onCommitReorder: (sourceVeId: string, targetVeId: string, placement: DomReorderPlacement) => void;
 }
 
 const TreeBranch: React.FC<TreeBranchProps> = ({
@@ -112,9 +171,17 @@ const TreeBranch: React.FC<TreeBranchProps> = ({
   depth,
   selectedNodeKey,
   collapsedMap,
+  dragSourceVeId,
+  dropIndicator,
+  canReorder,
+  canDropOnto,
   onToggle,
   onSelectNode,
   onHoverNode,
+  onDragStartNode,
+  onDragEndNode,
+  onUpdateDropIndicator,
+  onCommitReorder,
 }) => {
   const targetId = node.veId || node.rtId || node.nodeKey;
   const hasChildren = node.children.length > 0;
@@ -125,13 +192,62 @@ const TreeBranch: React.FC<TreeBranchProps> = ({
       selectedNodeKey === node.rtId ||
       selectedNodeKey === node.nodeKey);
 
+  const isDraggable = Boolean(canReorder && node.veId);
+  const activeDrop =
+    node.veId && dropIndicator?.targetVeId === node.veId ? dropIndicator.placement : null;
+
   return (
-    <div>
+    <div className="relative">
+      {activeDrop === 'before' && (
+        <div
+          aria-hidden="true"
+          className="absolute left-1 right-1 top-0 h-[2px] bg-[#2563eb] rounded-full z-10 pointer-events-none"
+        />
+      )}
       <div
+        draggable={isDraggable}
+        onDragStart={(e) => {
+          if (!isDraggable || !node.veId) return;
+          e.stopPropagation();
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('application/x-fc-dom-veid', node.veId);
+          onDragStartNode(node.veId);
+        }}
+        onDragEnd={() => onDragEndNode()}
+        onDragOver={(e) => {
+          if (!canReorder || !node.veId) return;
+          const activeSource = dragSourceVeId;
+          if (!canDropOnto(activeSource, node.veId)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = 'move';
+          const rect = e.currentTarget.getBoundingClientRect();
+          const relY = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+          const placement: DomReorderPlacement =
+            relY < 0.25 ? 'before' : relY > 0.75 ? 'after' : 'inside';
+          onUpdateDropIndicator(node.veId, placement);
+        }}
+        onDrop={(e) => {
+          if (!canReorder || !node.veId) return;
+          const droppedSource =
+            e.dataTransfer.getData('application/x-fc-dom-veid') || dragSourceVeId;
+          if (!canDropOnto(droppedSource, node.veId)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const rect = e.currentTarget.getBoundingClientRect();
+          const relY = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+          const placement: DomReorderPlacement =
+            relY < 0.25 ? 'before' : relY > 0.75 ? 'after' : 'inside';
+          if (droppedSource) {
+            onCommitReorder(droppedSource, node.veId, placement);
+          }
+        }}
         className={`group flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] transition-colors ${
-          isSelected
-            ? 'bg-indigo-500/18 text-[var(--studio-text-strong)] ring-1 ring-indigo-500/40'
-            : 'text-[var(--studio-text)] hover:bg-[var(--studio-elevated)] hover:text-[var(--studio-text-strong)]'
+          activeDrop === 'inside'
+            ? 'bg-blue-600/15 ring-2 ring-[#2563eb]'
+            : isSelected
+              ? 'bg-indigo-500/18 text-[var(--studio-text-strong)] ring-1 ring-indigo-500/40'
+              : 'text-[var(--studio-text)] hover:bg-[var(--studio-elevated)] hover:text-[var(--studio-text-strong)]'
         }`}
         style={{ paddingLeft: `${depth * 12 + 4}px` }}
         onMouseEnter={() => onHoverNode(targetId)}
@@ -186,7 +302,24 @@ const TreeBranch: React.FC<TreeBranchProps> = ({
             </span>
           )}
         </button>
+
+        {isDraggable && (
+          <span
+            title="Drag row to reorder"
+            aria-hidden="true"
+            className="opacity-0 group-hover:opacity-60 text-[var(--studio-muted-soft)] cursor-grab shrink-0"
+          >
+            <GripVertical className="w-3 h-3" />
+          </span>
+        )}
       </div>
+
+      {activeDrop === 'after' && (
+        <div
+          aria-hidden="true"
+          className="absolute left-1 right-1 bottom-0 h-[2px] bg-[#2563eb] rounded-full z-10 pointer-events-none"
+        />
+      )}
 
       {hasChildren && !isCollapsed && (
         <div className="ml-2 border-l border-[var(--studio-border-subtle)]">
@@ -197,9 +330,17 @@ const TreeBranch: React.FC<TreeBranchProps> = ({
               depth={depth + 1}
               selectedNodeKey={selectedNodeKey}
               collapsedMap={collapsedMap}
+              dragSourceVeId={dragSourceVeId}
+              dropIndicator={dropIndicator}
+              canReorder={canReorder}
+              canDropOnto={canDropOnto}
               onToggle={onToggle}
               onSelectNode={onSelectNode}
               onHoverNode={onHoverNode}
+              onDragStartNode={onDragStartNode}
+              onDragEndNode={onDragEndNode}
+              onUpdateDropIndicator={onUpdateDropIndicator}
+              onCommitReorder={onCommitReorder}
             />
           ))}
         </div>
@@ -207,3 +348,4 @@ const TreeBranch: React.FC<TreeBranchProps> = ({
     </div>
   );
 };
+

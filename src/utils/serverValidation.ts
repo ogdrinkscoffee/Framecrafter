@@ -510,3 +510,168 @@ export function validateAiEditElementPayload(
     },
   };
 }
+
+export interface DeployStaticFile {
+  path: string;
+  content: string;
+  encoding?: 'utf8' | 'base64';
+}
+
+const MAX_DEPLOY_SITE_NAME_LEN = 80;
+
+function validateStaticFilesList(rawFiles: unknown): ValidationResult<DeployStaticFile[]> {
+  if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
+    return { ok: false, error: 'Deploy bundle requires at least one file.' };
+  }
+  if (rawFiles.length > MAX_FILES_PER_REQUEST) {
+    return { ok: false, error: `Too many files to deploy (max ${MAX_FILES_PER_REQUEST}).` };
+  }
+
+  const out: DeployStaticFile[] = [];
+  const seen = new Set<string>();
+  let totalBytes = 0;
+
+  for (const item of rawFiles) {
+    if (!isPlainObject(item) || !isSafeRepoRelativePath(item.path) || typeof item.content !== 'string') {
+      return {
+        ok: false,
+        error: 'Each deployed file must have a safe relative path and string content.',
+      };
+    }
+    const cleanPath = item.path.replace(/\\/g, '/').replace(/^\/+/, '').trim();
+    if (seen.has(cleanPath)) {
+      return { ok: false, error: `Duplicate file path in deploy bundle: "${cleanPath}".` };
+    }
+    seen.add(cleanPath);
+
+    if (item.content.length > MAX_SINGLE_FILE_BYTES) {
+      return { ok: false, error: `File "${cleanPath}" exceeds maximum deploy file size.` };
+    }
+    totalBytes += item.content.length;
+    if (totalBytes > MAX_TOTAL_PAYLOAD_BYTES) {
+      return { ok: false, error: 'Deploy bundle exceeds maximum allowed total size.' };
+    }
+
+    const encoding = item.encoding === 'base64' ? 'base64' : 'utf8';
+    out.push({ path: cleanPath, content: item.content, encoding });
+  }
+
+  return { ok: true, data: out };
+}
+
+function sanitizeDeployProjectName(raw: unknown, fallback = 'framecraft-site'): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, MAX_DEPLOY_SITE_NAME_LEN);
+  return cleaned || fallback;
+}
+
+export function validateGithubPagesDeployPayload(raw: unknown): ValidationResult<{
+  repoUrl: string;
+  branch: string;
+  commitMessage?: string;
+  token?: string;
+  files: DeployStaticFile[];
+}> {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: 'Invalid request body.' };
+  }
+  if (
+    typeof raw.repoUrl !== 'string' ||
+    !raw.repoUrl.trim() ||
+    !parseGitHubRepoUrl(raw.repoUrl.trim()).ok
+  ) {
+    return { ok: false, error: 'A valid GitHub repository URL or owner/repo is required.' };
+  }
+  const branchCheck = validateBranchString(raw.branch || 'gh-pages');
+  if (!branchCheck.ok) return branchCheck;
+  if (raw.token !== undefined && (typeof raw.token !== 'string' || raw.token.length > MAX_TOKEN_LEN)) {
+    return { ok: false, error: 'Invalid GitHub token format.' };
+  }
+  if (
+    raw.commitMessage !== undefined &&
+    (typeof raw.commitMessage !== 'string' || raw.commitMessage.length > MAX_COMMIT_MSG_LEN)
+  ) {
+    return { ok: false, error: 'Commit message exceeds 500 characters.' };
+  }
+  const filesCheck = validateStaticFilesList(raw.files);
+  if (!filesCheck.ok) return filesCheck;
+
+  return {
+    ok: true,
+    data: {
+      repoUrl: raw.repoUrl.trim(),
+      branch: branchCheck.data || 'gh-pages',
+      commitMessage:
+        typeof raw.commitMessage === 'string' && raw.commitMessage.trim()
+          ? raw.commitMessage.trim()
+          : 'Deploy site from Framecraft',
+      token: typeof raw.token === 'string' && raw.token.trim() ? raw.token.trim() : undefined,
+      files: filesCheck.data,
+    },
+  };
+}
+
+export function validateNetlifyDeployPayload(raw: unknown): ValidationResult<{
+  token: string;
+  siteId?: string;
+  siteName: string;
+  files: DeployStaticFile[];
+}> {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: 'Invalid request body.' };
+  }
+  const token = typeof raw.token === 'string' ? raw.token.trim() : '';
+  if (!token || token.length > MAX_TOKEN_LEN || CONTROL_CHAR_RE.test(token)) {
+    return { ok: false, error: 'A Netlify Personal Access Token is required.' };
+  }
+  let siteId: string | undefined;
+  if (raw.siteId !== undefined && raw.siteId !== null && raw.siteId !== '') {
+    if (typeof raw.siteId !== 'string' || raw.siteId.length > 120 || !/^[a-zA-Z0-9-]+$/.test(raw.siteId.trim())) {
+      return { ok: false, error: 'Invalid Netlify Site ID format.' };
+    }
+    siteId = raw.siteId.trim();
+  }
+  const filesCheck = validateStaticFilesList(raw.files);
+  if (!filesCheck.ok) return filesCheck;
+
+  return {
+    ok: true,
+    data: {
+      token,
+      ...(siteId ? { siteId } : {}),
+      siteName: sanitizeDeployProjectName(raw.siteName, 'framecraft-site'),
+      files: filesCheck.data,
+    },
+  };
+}
+
+export function validateVercelDeployPayload(raw: unknown): ValidationResult<{
+  token: string;
+  projectName: string;
+  files: DeployStaticFile[];
+}> {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: 'Invalid request body.' };
+  }
+  const token = typeof raw.token === 'string' ? raw.token.trim() : '';
+  if (!token || token.length > MAX_TOKEN_LEN || CONTROL_CHAR_RE.test(token)) {
+    return { ok: false, error: 'A Vercel Access Token is required.' };
+  }
+  const filesCheck = validateStaticFilesList(raw.files);
+  if (!filesCheck.ok) return filesCheck;
+
+  return {
+    ok: true,
+    data: {
+      token,
+      projectName: sanitizeDeployProjectName(raw.projectName, 'framecraft-app'),
+      files: filesCheck.data,
+    },
+  };
+}
+

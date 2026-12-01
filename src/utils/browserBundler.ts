@@ -792,10 +792,59 @@ function collectEntryModules(
   };
 }
 
+const MAX_BUNDLE_CACHE_ENTRIES = 32;
+const compiledBundleCache = new Map<string, CompiledProjectBundle>();
+
+function computeBundleCacheKey(files: ProjectFile[], entryPath: string): string {
+  const parts: string[] = [normalizeRelativePath(entryPath)];
+  const sorted = files
+    .map((f) => ({ path: normalizeRelativePath(f.path), content: f.content }))
+    .filter((f) => !isNonRuntimeBundleFile(f.path))
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
+  for (const item of sorted) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b1;
+    const str = item.content;
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i);
+      h1 ^= code;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= code;
+      h2 = Math.imul(h2, 0x85ebca6b);
+    }
+    parts.push(`${item.path}:${str.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`);
+  }
+  return parts.join('|');
+}
+
+function setCachedBundle(key: string, bundle: CompiledProjectBundle): void {
+  if (compiledBundleCache.has(key)) {
+    compiledBundleCache.delete(key);
+  }
+  compiledBundleCache.set(key, bundle);
+  if (compiledBundleCache.size > MAX_BUNDLE_CACHE_ENTRIES) {
+    const oldestKey = compiledBundleCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      compiledBundleCache.delete(oldestKey);
+    }
+  }
+}
+
 export async function bundleProjectInBrowser(
   files: ProjectFile[],
   entryPath: string
 ): Promise<CompiledProjectBundle> {
+  const normalizedEntry = normalizeRelativePath(entryPath);
+  const cacheKey = computeBundleCacheKey(files, normalizedEntry);
+  const cached = compiledBundleCache.get(cacheKey);
+  if (cached) {
+    // Refresh LRU recency on hit
+    compiledBundleCache.delete(cacheKey);
+    compiledBundleCache.set(cacheKey, cached);
+    return cached;
+  }
+
   await ensureEsbuildWasmReady();
 
   const rawFileMap = new Map<string, string>();
@@ -809,7 +858,6 @@ export async function bundleProjectInBrowser(
     }
   }
 
-  const normalizedEntry = normalizeRelativePath(entryPath);
   const entryDir = getDirname(normalizedEntry);
   const {
     entryModules,
@@ -824,11 +872,13 @@ export async function bundleProjectInBrowser(
   }
 
   if (entryModules.length === 0) {
-    return {
+    const emptyBundle: CompiledProjectBundle = {
       usesTailwind: initialTailwind,
       replacedScriptSrcs,
       hasInlineModuleReplacement,
     };
+    setCachedBundle(cacheKey, emptyBundle);
+    return emptyBundle;
   }
 
   const { aliases, baseUrls } = parsePathAliases(rawFileMap, entryDir);
@@ -1210,7 +1260,7 @@ export default new Proxy(__stylesMap, { get(t, p) { return typeof p === 'string'
     const importMap =
       externalSpecs.size > 0 ? buildEsmShImportMap(externalSpecs, pkgDeps) : undefined;
 
-    return {
+    const compiledBundle: CompiledProjectBundle = {
       js: js.trim(),
       css: css.trim(),
       ...(externalCssUrls.size > 0 ? { externalCssUrls: Array.from(externalCssUrls) } : {}),
@@ -1219,6 +1269,8 @@ export default new Proxy(__stylesMap, { get(t, p) { return typeof p === 'string'
       usesTailwind: tailwindDetected,
       importMap,
     };
+    setCachedBundle(cacheKey, compiledBundle);
+    return compiledBundle;
   } catch (err) {
     const maybeBuildFailure = err as { errors?: esbuild.Message[]; message?: string };
     const rawErrors = Array.isArray(maybeBuildFailure?.errors) ? maybeBuildFailure.errors : [];

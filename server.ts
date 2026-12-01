@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import express from 'express';
 
-import { editElementWithGemini } from './serverAi.ts';
+import { editElementWithGemini, generateAppWithGemini } from './serverAi.ts';
 
 import {
 
@@ -87,12 +87,17 @@ import {
   validateBundleProjectPayload,
 
   validateGithubOAuthExchangePayload,
-
+  validateGithubPagesDeployPayload,
   validateGithubPullPayload,
-
   validateGithubPushPayload,
-
+  validateNetlifyDeployPayload,
+  validateVercelDeployPayload,
 } from './src/utils/serverValidation.ts';
+import {
+  deployToGitHubPages,
+  deployToNetlify,
+  deployToVercel,
+} from './serverDeploy.ts';
 
 
 
@@ -576,6 +581,26 @@ async function startServer() {
 
     }
 
+  });
+
+  app.post('/api/ai/generate-app', async (req, res) => {
+    if (!enforceRateLimit(aiRateLimiter, req, res)) return;
+    try {
+      const promptText = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+      if (!promptText) {
+        res.status(400).json({ ok: false, error: 'Missing prompt for app generation.' });
+        return;
+      }
+      const result = await generateAppWithGemini(promptText);
+      if (!result.ok) {
+        res.status(result.status || 500).json({ ok: false, error: result.error });
+        return;
+      }
+      res.json({ ok: true, projectTitle: result.projectTitle, files: result.files });
+    } catch (err) {
+      console.error('AI generate-app route error:', err);
+      res.status(500).json({ ok: false, error: 'Unable to generate app right now.' });
+    }
   });
 
 
@@ -1644,7 +1669,71 @@ async function startServer() {
 
   });
 
+  app.post('/api/deploy/github-pages', async (req, res) => {
+    if (!enforceRateLimit(githubRateLimiter, req, res)) return;
+    try {
+      const validated = validateGithubPagesDeployPayload(req.body);
+      if (!validated.ok) {
+        res.status(400).json({ ok: false, error: validated.error });
+        return;
+      }
+      const { token: effectiveToken, sessionExpired } = resolveGitHubAuth(
+        req,
+        validated.data.token
+      );
+      if (!effectiveToken) {
+        res.status(401).json({
+          ok: false,
+          requiresAuth: true,
+          sessionExpired,
+          error: sessionExpired
+            ? 'Your GitHub session expired. Reconnect GitHub or paste a Personal Access Token with repo write access.'
+            : 'Connect GitHub or provide a Personal Access Token with repo write access to publish to GitHub Pages.',
+        });
+        return;
+      }
+      const result = await deployToGitHubPages({
+        ...validated.data,
+        token: effectiveToken,
+      });
+      res.status(result.ok ? 200 : result.requiresAuth ? 401 : 400).json(result);
+    } catch (err) {
+      console.error('GitHub Pages deploy route error:', err);
+      res.status(500).json({ ok: false, error: 'Unable to publish to GitHub Pages right now.' });
+    }
+  });
 
+  app.post('/api/deploy/netlify', async (req, res) => {
+    if (!enforceRateLimit(githubRateLimiter, req, res)) return;
+    try {
+      const validated = validateNetlifyDeployPayload(req.body);
+      if (!validated.ok) {
+        res.status(400).json({ ok: false, error: validated.error });
+        return;
+      }
+      const result = await deployToNetlify(validated.data);
+      res.status(result.ok ? 200 : result.requiresAuth ? 401 : 400).json(result);
+    } catch (err) {
+      console.error('Netlify deploy route error:', err);
+      res.status(500).json({ ok: false, error: 'Unable to deploy to Netlify right now.' });
+    }
+  });
+
+  app.post('/api/deploy/vercel', async (req, res) => {
+    if (!enforceRateLimit(githubRateLimiter, req, res)) return;
+    try {
+      const validated = validateVercelDeployPayload(req.body);
+      if (!validated.ok) {
+        res.status(400).json({ ok: false, error: validated.error });
+        return;
+      }
+      const result = await deployToVercel(validated.data);
+      res.status(result.ok ? 200 : result.requiresAuth ? 401 : 400).json(result);
+    } catch (err) {
+      console.error('Vercel deploy route error:', err);
+      res.status(500).json({ ok: false, error: 'Unable to deploy to Vercel right now.' });
+    }
+  });
 
   if (!isProd) {
 

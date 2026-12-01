@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AArrowDown,
   AArrowUp,
@@ -21,6 +21,7 @@ import {
   CornerLeftUp,
   Diamond,
   Eye,
+  GripVertical,
   Hand,
   Heart,
   Hexagon,
@@ -72,6 +73,7 @@ import type {
   ProjectFile,
   QuickInsertKind,
   SelectedElementInfo,
+  StudioThemeId,
   ViewportPreset,
 } from '../types/editor';
 import { QUICK_INSERT_ITEMS } from '../utils/codeSync';
@@ -80,6 +82,7 @@ import { FONT_CATEGORIES, STUDIO_FONT_CATALOG, matchStudioFontOption } from '../
 import { buildTableHtml, cssColorToHex } from '../utils/htmlSync';
 import { isShortcutTypingTarget } from '../utils/shortcuts';
 import { AiElementBar, type AiElementCopilotControls } from './AiElementBar';
+import { CodeMirrorEditor } from './CodeMirrorEditor';
 import { HoverIconButton } from './StudioPrimitives';
 
 interface CanvasWorkspaceProps {
@@ -138,6 +141,11 @@ interface CanvasWorkspaceProps {
   overlapXray: boolean;
   layoutIssues: LayoutIssue[];
   onAutoFixLayoutIssue: (issue: LayoutIssue) => void;
+  studioTheme?: StudioThemeId;
+  syncScroll?: boolean;
+  onToggleSyncScroll?: () => void;
+  artboardOverrideCounts?: Record<ArtboardId, number>;
+  onStartCanvasReorder?: (artboardId?: ArtboardId, clientX?: number, clientY?: number) => void;
   aiCopilot: AiElementCopilotControls;
 }
 
@@ -254,6 +262,202 @@ type DragSessionState =
       clearBottom: boolean;
     };
 
+interface BufferedPreviewIframeProps {
+  srcDoc: string;
+  reloadNonce: number;
+  name: string;
+  title: string;
+  dataTestId?: string;
+  className: string;
+  onActiveIframeRef: (el: HTMLIFrameElement | null) => void;
+}
+
+const BufferedPreviewIframe: React.FC<BufferedPreviewIframeProps> = ({
+  srcDoc,
+  reloadNonce,
+  name,
+  title,
+  dataTestId,
+  className,
+  onActiveIframeRef,
+}) => {
+  const [slots, setSlots] = useState<[string, string]>(() => [srcDoc, '']);
+  const [slotGens, setSlotGens] = useState<[number, number]>([1, 1]);
+  const [activeSlot, setActiveSlot] = useState<0 | 1>(0);
+  const [pendingSlot, setPendingSlot] = useState<0 | 1 | null>(null);
+
+  const slotRefs = useRef<[HTMLIFrameElement | null, HTMLIFrameElement | null]>([null, null]);
+  const activeSlotRef = useRef<0 | 1>(0);
+  activeSlotRef.current = activeSlot;
+  const pendingSlotRef = useRef<0 | 1 | null>(null);
+  pendingSlotRef.current = pendingSlot;
+  const latestCommittedRef = useRef<{ srcDoc: string; reloadNonce: number }>({
+    srcDoc,
+    reloadNonce,
+  });
+  const onActiveIframeRefLatest = useRef(onActiveIframeRef);
+  onActiveIframeRefLatest.current = onActiveIframeRef;
+
+  const swapTimerRef = useRef<number | null>(null);
+  const cleanupTimerRef = useRef<number | null>(null);
+  const swapRafRef = useRef<number | null>(null);
+
+  const clearTimers = useCallback(() => {
+    if (swapTimerRef.current !== null) {
+      window.clearTimeout(swapTimerRef.current);
+      swapTimerRef.current = null;
+    }
+    if (cleanupTimerRef.current !== null) {
+      window.clearTimeout(cleanupTimerRef.current);
+      cleanupTimerRef.current = null;
+    }
+    if (swapRafRef.current !== null) {
+      window.cancelAnimationFrame(swapRafRef.current);
+      swapRafRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearTimers, [clearTimers]);
+
+  const commitSwap = useCallback(
+    (targetSlot: 0 | 1) => {
+      if (pendingSlotRef.current !== targetSlot) return;
+      clearTimers();
+      const targetEl = slotRefs.current[targetSlot];
+      if (!targetEl) return;
+
+      const prevSlot: 0 | 1 = targetSlot === 0 ? 1 : 0;
+      onActiveIframeRefLatest.current(targetEl);
+      pendingSlotRef.current = null;
+      activeSlotRef.current = targetSlot;
+      setActiveSlot(targetSlot);
+      setPendingSlot(null);
+
+      // Clear the previous buffer one frame after the newly promoted iframe paints
+      cleanupTimerRef.current = window.setTimeout(() => {
+        setSlots((prev) =>
+          prevSlot === 0 ? ['', prev[1]] : [prev[0], '']
+        );
+      }, 36);
+    },
+    [clearTimers]
+  );
+
+  // Trigger offscreen buffer load whenever srcDoc or explicit reloadNonce updates
+  useEffect(() => {
+    if (
+      srcDoc === latestCommittedRef.current.srcDoc &&
+      reloadNonce === latestCommittedRef.current.reloadNonce
+    ) {
+      return;
+    }
+    latestCommittedRef.current = { srcDoc, reloadNonce };
+    clearTimers();
+
+    if (!srcDoc) {
+      setSlots(['', '']);
+      setActiveSlot(0);
+      setPendingSlot(null);
+      onActiveIframeRefLatest.current(null);
+      return;
+    }
+
+    const nextSlot: 0 | 1 = activeSlotRef.current === 0 ? 1 : 0;
+    pendingSlotRef.current = nextSlot;
+    setSlots((prev) => (nextSlot === 0 ? [srcDoc, prev[1]] : [prev[0], srcDoc]));
+    setSlotGens((prev) => (nextSlot === 0 ? [prev[0] + 1, prev[1]] : [prev[0], prev[1] + 1]));
+    setPendingSlot(nextSlot);
+
+    // Safety fallback so even broken/slow external CDN scripts eventually promote
+    swapTimerRef.current = window.setTimeout(() => {
+      commitSwap(nextSlot);
+    }, 1500);
+  }, [srcDoc, reloadNonce, clearTimers, commitSwap]);
+
+  // Promote pending buffer as soon as its bridge posts DOM_MOUNTED (e.g. React #root mounted)
+  useEffect(() => {
+    if (pendingSlot === null) return;
+    const onMessage = (event: MessageEvent) => {
+      const target = pendingSlotRef.current;
+      if (target === null) return;
+      const pendingWin = slotRefs.current[target]?.contentWindow;
+      if (!pendingWin || event.source !== pendingWin) return;
+      const data = event.data;
+      if (data && data.source === 've-iframe' && data.type === 'DOM_MOUNTED') {
+        if (swapRafRef.current !== null) {
+          window.cancelAnimationFrame(swapRafRef.current);
+        }
+        swapRafRef.current = window.requestAnimationFrame(() => {
+          commitSwap(target);
+        });
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [pendingSlot, commitSwap]);
+
+  const handleSlotLoad = useCallback(
+    (slotIdx: 0 | 1) => {
+      if (pendingSlotRef.current !== slotIdx) return;
+      const el = slotRefs.current[slotIdx];
+      if (!el) return;
+      try {
+        const doc = el.contentDocument;
+        const appRoot = doc?.getElementById('root') || doc?.getElementById('app');
+        if (appRoot && appRoot.children.length === 0) {
+          // Bundled SPA still importing/mounting React — wait for DOM_MOUNTED or fallback timer
+          return;
+        }
+      } catch {
+        // Ignore cross-origin checks
+      }
+      if (swapRafRef.current !== null) {
+        window.cancelAnimationFrame(swapRafRef.current);
+      }
+      // Double-rAF guarantees Chromium has painted the loaded document before cross-swapping
+      swapRafRef.current = window.requestAnimationFrame(() => {
+        swapRafRef.current = window.requestAnimationFrame(() => {
+          commitSwap(slotIdx);
+        });
+      });
+    },
+    [commitSwap]
+  );
+
+  return (
+    <>
+      {([0, 1] as const).map((slotIdx) => {
+        const docHtml = slots[slotIdx];
+        if (!docHtml) return null;
+        const isActive = slotIdx === activeSlot;
+        return (
+          <iframe
+            key={`slot-${slotIdx}-${slotGens[slotIdx]}`}
+            ref={(el) => {
+              slotRefs.current[slotIdx] = el;
+              if (isActive) {
+                onActiveIframeRefLatest.current(el);
+              }
+            }}
+            name={name}
+            title={isActive ? title : `${title} (staging)`}
+            data-testid={isActive ? dataTestId : undefined}
+            aria-hidden={!isActive || undefined}
+            srcDoc={docHtml}
+            onLoad={() => handleSlotLoad(slotIdx)}
+            sandbox="allow-scripts allow-forms allow-popups allow-same-origin"
+            className={`${className} ${
+              isActive
+                ? 'relative z-10 opacity-100'
+                : 'absolute inset-0 z-0 opacity-0 pointer-events-none select-none'
+            }`}
+          />
+        );
+      })}
+    </>
+  );
+};
+
 export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   centerTab,
   onChangeCenterTab,
@@ -309,6 +513,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   overlapXray,
   layoutIssues,
   onAutoFixLayoutIssue,
+  studioTheme = 'obsidian',
+  syncScroll = false,
+  onToggleSyncScroll,
+  artboardOverrideCounts,
+  onStartCanvasReorder,
   aiCopilot,
 }) => {
   const [dragState, setDragState] = useState<DragSessionState | null>(null);
@@ -363,7 +572,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const stageScrollRef = useRef<HTMLDivElement | null>(null);
   const multiStageRef = useRef<HTMLDivElement | null>(null);
   const frameContainerRef = useRef<HTMLDivElement | null>(null);
-  const codeTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const artboardIframesRef = useRef<Record<ArtboardId, HTMLIFrameElement | null>>({
     desktop: null,
     tablet: null,
@@ -615,32 +823,6 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       window.removeEventListener('pointercancel', onPointerUp);
     };
   }, [isResizingFrame, canvasWidthPx, canvasHeightPx, onResizeCanvasFrame, onPostIframeMessage]);
-
-  useEffect(() => {
-    if (centerTab !== 'code' || !jumpToLine || !activeFile) return;
-    if (jumpToLine.path !== activeFile.path) return;
-    const textarea = codeTextareaRef.current;
-    if (!textarea) return;
-
-    const lines = activeFile.content.split(/\r?\n/);
-    const startIdx = Math.max(0, Math.min(lines.length - 1, jumpToLine.line - 1));
-    const endIdx = Math.max(
-      startIdx,
-      Math.min(lines.length - 1, (jumpToLine.endLine ?? jumpToLine.line) - 1)
-    );
-    let charStart = 0;
-    for (let i = 0; i < startIdx; i++) {
-      charStart += lines[i].length + 1;
-    }
-    let charEnd = charStart;
-    for (let i = startIdx; i <= endIdx; i++) {
-      charEnd += lines[i].length + (i < endIdx ? 1 : 0);
-    }
-    textarea.focus();
-    textarea.setSelectionRange(charStart, charEnd);
-    const lineHeight = 24;
-    textarea.scrollTop = Math.max(0, startIdx * lineHeight - 120);
-  }, [centerTab, jumpToLine, activeFile]);
 
   const isDraggingOverlay = Boolean(dragState);
 
@@ -1057,7 +1239,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const selectedColorHex = cssColorToHex(selectedElement?.styles.color || '') || '#0f172a';
   const currentZIndex = Number.parseInt(selectedElement?.styles.zIndex || '0', 10) || 0;
 
-  const renderSelectionOverlay = (frameW: number, frameH: number) => {
+  const renderSelectionOverlay = (frameW: number, frameH: number, boardId?: ArtboardId) => {
     if (
       editorMode !== 'edit' ||
       draggingComponent ||
@@ -1153,6 +1335,22 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 <Move className="w-3 h-3" strokeWidth={1.4} />
                 Move
               </button>
+              {onStartCanvasReorder && selectedElement.veId && (
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onStartCanvasReorder(boardId, e.clientX, e.clientY);
+                  }}
+                  aria-label="Drag to reorder element in layout"
+                  title="Drag directly on canvas to reorder before/after/inside another block"
+                  className="inline-flex items-center gap-1 h-6 px-1.5 rounded-md text-[10.5px] font-medium text-[var(--studio-text-strong)] hover:bg-blue-600 hover:text-white studio-pressable cursor-grab active:cursor-grabbing"
+                >
+                  <GripVertical className="w-3 h-3" strokeWidth={1.5} />
+                  <span>Reorder</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setAiBarOpen((prev) => !prev)}
@@ -2216,14 +2414,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             ) : (
               <>
                 {/* Top Multi-Artboard Context HUD */}
-                <div className="absolute top-3 left-3 right-3 z-30 flex items-center justify-between gap-2 pointer-events-none">
-                  <div className="pointer-events-auto inline-flex items-center gap-2.5 h-8 px-2.5 rounded-lg border border-[var(--studio-border-strong)] bg-[var(--studio-surface)]/95 backdrop-blur-md shadow-lg">
+                <div className="@container absolute top-3 left-3 right-3 z-30 flex items-center justify-between gap-2 pointer-events-none">
+                  <div className="pointer-events-auto inline-flex items-center gap-2 h-8 px-2.5 rounded-lg border border-[var(--studio-border-strong)] bg-[var(--studio-surface)]/95 backdrop-blur-md shadow-lg whitespace-nowrap shrink-0">
                     {htmlPages.length > 1 ? (
                       <select
                         aria-label="Active preview HTML page"
                         value={entryHtmlPath}
                         onChange={(e) => onSwitchPreviewPage(e.target.value)}
-                        className="h-6 rounded-md bg-[var(--studio-bg)] border border-[var(--studio-border)] px-2 text-[11px] font-mono-tabular text-[var(--studio-text-strong)] focus:outline-none focus:border-indigo-500"
+                        className="h-6 max-w-[140px] rounded-md bg-[var(--studio-bg)] border border-[var(--studio-border)] px-2 text-[11px] font-mono-tabular text-[var(--studio-text-strong)] focus:outline-none focus:border-indigo-500"
                       >
                         {htmlPages.map((p) => (
                           <option key={p} value={p}>
@@ -2232,25 +2430,47 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                         ))}
                       </select>
                     ) : (
-                      <span className="font-mono-tabular text-[11px] text-[var(--studio-text-strong)]">
+                      <span className="font-mono-tabular text-[11px] text-[var(--studio-text-strong)] whitespace-nowrap shrink-0">
                         {entryHtmlPath}
                       </span>
                     )}
-                    <span className="h-3.5 w-px bg-[var(--studio-border)]" aria-hidden="true" />
-                    <span className="font-mono tabular-nums text-[10.5px] uppercase tracking-[0.18em] text-[var(--studio-muted)]">
-                      3 ARTBOARDS · 1440 / 768 / 375
+                    <span className="h-3.5 w-px bg-[var(--studio-border)] shrink-0" aria-hidden="true" />
+                    <span
+                      title="Simultaneous artboards: Desktop 1440px, Tablet 768px, Mobile 375px"
+                      className="font-mono tabular-nums text-[10.5px] uppercase tracking-[0.14em] text-[var(--studio-muted)] whitespace-nowrap shrink-0"
+                    >
+                      3 ARTBOARDS<span className="hidden @[860px]:inline"> · 1440 / 768 / 375</span>
                     </span>
                   </div>
 
-                  <div className="pointer-events-auto inline-flex items-center gap-1.5 h-8 px-2 rounded-lg border border-[var(--studio-border-strong)] bg-[var(--studio-surface)]/95 backdrop-blur-md shadow-lg">
-                    <span className="hidden md:inline-flex items-center gap-1 px-1.5 font-mono tabular-nums text-[10px] uppercase tracking-[0.16em] text-[var(--studio-muted-soft)]">
-                      <Hand className="w-3 h-3" strokeWidth={1.4} />
-                      Drag grid or Space+Drag · Ctrl+Scroll zoom
+                  <div className="pointer-events-auto inline-flex items-center gap-1.5 h-8 px-2 rounded-lg border border-[var(--studio-border-strong)] bg-[var(--studio-surface)]/95 backdrop-blur-md shadow-lg whitespace-nowrap shrink-0">
+                    {onToggleSyncScroll && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={onToggleSyncScroll}
+                          aria-pressed={syncScroll}
+                          data-testid="sync-scroll-toggle"
+                          title="Synchronize scroll position across Desktop, Tablet, and Mobile artboards"
+                          className={`h-6 px-2 rounded border font-mono tabular-nums text-[10px] uppercase tracking-[0.14em] studio-pressable cursor-pointer whitespace-nowrap shrink-0 ${
+                            syncScroll
+                              ? 'border-indigo-500 bg-indigo-600 text-white shadow-xs'
+                              : 'border-[var(--studio-border)] bg-[var(--studio-elevated)] hover:bg-[var(--studio-hover)] text-[var(--studio-text)]'
+                          }`}
+                        >
+                          {syncScroll ? 'Sync Scroll: On' : 'Sync Scroll'}
+                        </button>
+                        <span className="h-3.5 w-px bg-[var(--studio-border)] shrink-0" aria-hidden="true" />
+                      </>
+                    )}
+                    <span className="hidden @[740px]:inline-flex items-center gap-1 px-1.5 font-mono tabular-nums text-[10px] uppercase tracking-[0.14em] text-[var(--studio-muted-soft)] whitespace-nowrap shrink-0">
+                      <Hand className="w-3 h-3 shrink-0" strokeWidth={1.4} />
+                      Drag to pan · Ctrl+wheel
                     </span>
-                    <span className="hidden md:inline-block h-3.5 w-px bg-[var(--studio-border)]" aria-hidden="true" />
+                    <span className="hidden @[740px]:inline-block h-3.5 w-px bg-[var(--studio-border)] shrink-0" aria-hidden="true" />
                     <span
                       data-testid="multi-artboard-zoom-readout"
-                      className="px-1.5 font-mono tabular-nums text-[10.5px] uppercase tracking-[0.16em] text-[var(--studio-text-strong)]"
+                      className="px-1.5 font-mono tabular-nums text-[10.5px] uppercase tracking-[0.16em] text-[var(--studio-text-strong)] whitespace-nowrap shrink-0"
                     >
                       {Math.round(zoomScale * 100)}%
                     </span>
@@ -2262,7 +2482,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                         onChangeCanvasZoom('fit');
                       }}
                       title="Fit all 3 artboards and center stage"
-                      className="h-6 px-2 rounded border border-[var(--studio-border)] bg-[var(--studio-elevated)] hover:bg-[var(--studio-hover)] font-mono tabular-nums text-[10px] uppercase tracking-[0.14em] text-[var(--studio-text)] studio-pressable cursor-pointer"
+                      className="h-6 px-2 rounded border border-[var(--studio-border)] bg-[var(--studio-elevated)] hover:bg-[var(--studio-hover)] font-mono tabular-nums text-[10px] uppercase tracking-[0.14em] text-[var(--studio-text)] studio-pressable cursor-pointer whitespace-nowrap shrink-0"
                     >
                       Fit All
                     </button>
@@ -2293,6 +2513,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   >
                     {MULTI_ARTBOARD_DEFS.map((board) => {
                       const isActive = activeArtboard === board.id;
+                      const overrideCount = artboardOverrideCounts?.[board.id] ?? 0;
                       return (
                         <section
                           key={board.id}
@@ -2327,6 +2548,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                             </button>
 
                             <div className="flex items-center gap-2">
+                              {overrideCount > 0 && (
+                                <span
+                                  data-testid={`artboard-overrides-${board.id}`}
+                                  className="px-1.5 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 font-mono tabular-nums text-[9.5px] uppercase tracking-[0.12em] text-amber-600 dark:text-amber-300"
+                                >
+                                  {overrideCount} {overrideCount === 1 ? 'override' : 'overrides'}
+                                </span>
+                              )}
                               <span className="font-mono tabular-nums text-[10px] uppercase tracking-[0.18em] text-[var(--studio-muted-soft)]">
                                 {board.widthPx} × {board.heightPx}
                               </span>
@@ -2355,26 +2584,25 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                               width: `${board.widthPx}px`,
                               height: `${board.heightPx}px`,
                             }}
-                            className={`relative rounded-lg border bg-white shadow-2xl overflow-hidden transition-shadow ${
+                            className={`relative rounded-lg border bg-[var(--studio-surface)] shadow-2xl overflow-hidden transition-shadow ${
                               isActive
                                 ? 'border-indigo-500/80 ring-2 ring-indigo-500/20'
                                 : 'border-[var(--studio-border-strong)] hover:border-indigo-400/50'
                             }`}
                           >
-                            <iframe
-                              key={`${board.id}-${previewKey}`}
+                            <BufferedPreviewIframe
+                              reloadNonce={previewKey}
                               name={`ve-artboard:${board.id}`}
-                              ref={(el) => {
+                              title={`${board.label} ${board.widthPx}px Preview`}
+                              dataTestId={`artboard-iframe-${board.id}`}
+                              srcDoc={srcDoc}
+                              onActiveIframeRef={(el) => {
                                 artboardIframesRef.current[board.id] = el;
                                 onRegisterArtboardIframe(board.id, el);
                                 if (board.id === activeArtboard) {
                                   (iframeRef as { current: HTMLIFrameElement | null }).current = el;
                                 }
                               }}
-                              title={`${board.label} ${board.widthPx}px Preview`}
-                              data-testid={`artboard-iframe-${board.id}`}
-                              srcDoc={srcDoc}
-                              sandbox="allow-scripts allow-forms allow-popups allow-same-origin"
                               className={`w-full h-full border-0 block bg-white ${
                                 panDrag || spacePressed || dragState || draggingComponent
                                   ? 'pointer-events-none select-none'
@@ -2390,7 +2618,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                                 className="absolute inset-0 z-30 bg-emerald-500/5 border-2 border-dashed border-emerald-500/50"
                               />
                             )}
-                            {isActive && renderSelectionOverlay(board.widthPx, board.heightPx)}
+                            {isActive && renderSelectionOverlay(board.widthPx, board.heightPx, board.id)}
                           </div>
                         </section>
                       );
@@ -2617,7 +2845,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
                 {/* Sandboxed Iframe + Selection/Move/Resize Overlay + Spacing Guides + Drag-Drop Target */}
                 <div
-                  className={`relative flex-1 bg-white overflow-hidden ${
+                  className={`relative flex-1 bg-[var(--studio-surface)] overflow-hidden ${
                     previewPlatform === 'android-device'
                       ? 'rounded-b-[27px]'
                       : previewPlatform === 'desktop-window'
@@ -2632,13 +2860,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                       className="pointer-events-none absolute top-1.5 left-1/2 -translate-x-1/2 z-20 w-16 h-1.5 rounded-full bg-black/60"
                     />
                   )}
-                  <iframe
-                    key={previewKey}
+                  <BufferedPreviewIframe
+                    reloadNonce={previewKey}
                     name={`ve-artboard:${viewport}`}
-                    ref={iframeRef}
                     title="Live App Preview"
                     srcDoc={srcDoc}
-                    sandbox="allow-scripts allow-forms allow-popups allow-same-origin"
+                    onActiveIframeRef={(el) => {
+                      (iframeRef as { current: HTMLIFrameElement | null }).current = el;
+                    }}
                     className={`w-full h-full border-0 block bg-white ${
                       dragState || frameDrag || draggingComponent
                         ? 'pointer-events-none select-none'
@@ -2666,35 +2895,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         </div>
         )
       ) : (
-        /* Code Editor Tab */
+        /* Code Editor Tab (CodeMirror 6 IDE + Prettier Formatter) */
         <div className="flex-1 min-h-0 flex flex-col bg-[var(--studio-bg)]" data-code-editor="true">
           {activeFile ? (
-            <>
-              <div className="h-9 shrink-0 px-4 border-b border-[var(--studio-border)] bg-[var(--studio-surface)] flex items-center justify-between text-xs text-[var(--studio-muted)]">
-                <span className="font-mono-tabular text-[12px] text-[var(--studio-text-strong)]">
-                  {activeFile.path}
-                  {jumpToLine && jumpToLine.path === activeFile.path
-                    ? ` · Line ${jumpToLine.line}${
-                        jumpToLine.endLine && jumpToLine.endLine !== jumpToLine.line
-                          ? `–${jumpToLine.endLine}`
-                          : ''
-                      }`
-                    : ''}
-                </span>
-                <span className="text-[11.5px] text-[var(--studio-muted-soft)]">
-                  Changes sync automatically when switching back to Live Canvas
-                </span>
-              </div>
-              <textarea
-                ref={codeTextareaRef}
-                data-code-editor="true"
-                aria-label={`Code editor for ${activeFile.path}`}
-                value={activeFile.content}
-                onChange={(e) => onUpdateCodeContent(activeFile.path, e.target.value)}
-                spellCheck={false}
-                className="flex-1 w-full p-4 bg-[var(--studio-bg)] text-[var(--studio-text)] font-mono-tabular text-[12.5px] leading-6 resize-none focus:outline-none builder-scroll"
-              />
-            </>
+            <CodeMirrorEditor
+              filePath={activeFile.path}
+              content={activeFile.content}
+              studioTheme={studioTheme}
+              jumpToLine={jumpToLine}
+              onChange={onUpdateCodeContent}
+            />
           ) : (
             <div className="flex-1 flex items-center justify-center text-xs text-[var(--studio-muted-soft)]">
               Select a file from the explorer to inspect or edit its source code.

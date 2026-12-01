@@ -26,6 +26,7 @@ import {
   Palette,
   Play,
   Redo2,
+  Rocket,
   RotateCcw,
   Save,
   Smartphone,
@@ -94,6 +95,7 @@ interface TopToolbarProps extends GitHubOAuthProps {
   onOpenCommandPalette: () => void;
   onOpenShortcuts: () => void;
   onOpenProjectStats: () => void;
+  onOpenDeploy?: () => void;
   historyTimelineActive: boolean;
   onOpenHistoryTimeline: () => void;
   componentLibraryOpen: boolean;
@@ -149,6 +151,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onOpenCommandPalette,
   onOpenShortcuts,
   onOpenProjectStats,
+  onOpenDeploy,
   historyTimelineActive,
   onOpenHistoryTimeline,
   componentLibraryOpen,
@@ -674,6 +677,21 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             onSwitchBranch={onSwitchBranch}
           />
         </div>
+
+        {/* Cloud Deploy Trigger */}
+        {onOpenDeploy && (
+          <button
+            type="button"
+            onClick={onOpenDeploy}
+            data-testid="deploy-modal-button"
+            aria-label="Deploy or build production bundle"
+            title="Deploy to GitHub Pages, Netlify, Vercel, or download production ZIP"
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[11.5px] font-semibold border border-emerald-500/40 bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 studio-card-highlight studio-pressable whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Rocket className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
+            <span>Deploy</span>
+          </button>
+        )}
 
         {/* Export Dropdown Menu (ZIP, JSON, PNG Snapshot, SVG Snapshot) */}
         <div className="relative" ref={exportMenuRef}>

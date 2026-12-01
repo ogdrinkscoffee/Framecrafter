@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { GripVertical, Plus, Search, Shapes } from 'lucide-react';
 import type { DomTreeNode, DraggableComponentDef } from '../types/editor';
 import { DRAGGABLE_COMPONENTS, SVG_SHAPE_TOOL_ITEMS } from '../utils/componentCatalog';
-import { DomOutlineTree } from './DomOutlineTree';
+import { DomOutlineTree, type DomReorderPlacement } from './DomOutlineTree';
 import { HoverIconButton } from './StudioPrimitives';
 
 interface ElementsPaletteProps {
@@ -11,6 +11,11 @@ interface ElementsPaletteProps {
   selectedNodeKey: string | null;
   onSelectDomNode: (nodeId: string) => void;
   onHoverDomNode: (nodeId: string | null) => void;
+  onReorderDomNode?: (
+    sourceVeId: string,
+    targetVeId: string,
+    placement: DomReorderPlacement
+  ) => void;
   onDragStartComponent: (component: DraggableComponentDef) => void;
   onDragEndComponent: () => void;
   onInsertComponent: (component: DraggableComponentDef) => void;
@@ -31,6 +36,7 @@ export const ElementsPalette: React.FC<ElementsPaletteProps> = ({
   selectedNodeKey,
   onSelectDomNode,
   onHoverDomNode,
+  onReorderDomNode,
   onDragStartComponent,
   onDragEndComponent,
   onInsertComponent,
@@ -68,6 +74,7 @@ export const ElementsPalette: React.FC<ElementsPaletteProps> = ({
         selectedNodeKey={selectedNodeKey}
         onSelectNode={onSelectDomNode}
         onHoverNode={onHoverDomNode}
+        onReorderNode={onReorderDomNode}
       />
 
       <div className="p-2.5 border-b border-[var(--studio-border)] bg-[var(--studio-surface)] space-y-1.5 shrink-0">

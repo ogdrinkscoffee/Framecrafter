@@ -1145,6 +1145,74 @@ export function moveElementSiblingInHtml(
   };
 }
 
+export function moveElementToTargetInHtml(
+  html: string,
+  sourceVeId: string,
+  targetVeId: string,
+  placement: 'before' | 'after' | 'inside'
+): { html: string; moved: boolean; nextVeId: string | null } {
+  if (!sourceVeId || !targetVeId || sourceVeId === targetVeId) {
+    return { html, moved: false, nextVeId: null };
+  }
 
+  const elements = scanHtmlElements(html);
+  const findByVeId = (id: string) => {
+    const escapedId = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const attrRegex = new RegExp(`\\bdata-ve-id\\s*=\\s*["']${escapedId}["']`, 'i');
+    return elements.find((el) => attrRegex.test(html.slice(el.openStart, el.openEnd)))
+      ?? elements.find((el) => el.veId === id);
+  };
 
+  const source = findByVeId(sourceVeId);
+  const target = findByVeId(targetVeId);
+  if (!source || !target || source === target) {
+    return { html, moved: false, nextVeId: null };
+  }
 
+  // Prevent moving an ancestor into or adjacent inside itself
+  if (target.openStart >= source.openStart && target.closeEnd <= source.closeEnd) {
+    return { html, moved: false, nextVeId: null };
+  }
+
+  if (placement === 'inside' && target.isVoid) {
+    return { html, moved: false, nextVeId: null };
+  }
+
+  let insertPos =
+    placement === 'before'
+      ? target.openStart
+      : placement === 'inside'
+        ? target.closeStart
+        : target.closeEnd;
+
+  // No-op if already immediately before or after target inside the same position
+  if (insertPos >= source.openStart && insertPos <= source.closeEnd) {
+    return { html, moved: false, nextVeId: null };
+  }
+
+  const sourceRaw = html.slice(source.openStart, source.closeEnd);
+  const removedLen = sourceRaw.length;
+  const htmlWithoutSource = html.slice(0, source.openStart) + html.slice(source.closeEnd);
+
+  if (insertPos > source.closeEnd) {
+    insertPos -= removedLen;
+  }
+
+  const prefixNewline = placement === 'inside' ? '\n' : '';
+  const suffixNewline = placement === 'inside' ? '\n' : '\n';
+  const insertedText = `${prefixNewline}${sourceRaw}${suffixNewline}`;
+  const movedStart = insertPos + prefixNewline.length;
+  const nextHtml =
+    htmlWithoutSource.slice(0, insertPos) +
+    insertedText +
+    htmlWithoutSource.slice(insertPos);
+
+  const updatedElements = scanHtmlElements(nextHtml);
+  const movedEl = updatedElements.find((el) => el.openStart === movedStart);
+
+  return {
+    html: nextHtml,
+    moved: true,
+    nextVeId: movedEl ? movedEl.veId : null,
+  };
+}

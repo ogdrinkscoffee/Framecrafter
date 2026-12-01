@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Code2,
   Cpu,
+  Copy,
   Download,
   FileCode2,
   FileImage,
@@ -14,10 +15,14 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  Globe,
   Palette,
   PanelLeftClose,
+  Pencil,
+  RefreshCw,
   Search,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import type { ProjectFile, SampleTemplate } from '../types/editor';
@@ -27,6 +32,7 @@ import {
   getFileBadgeStyle,
   type FileTreeNode,
 } from '../utils/fileTree';
+import { listSiteHtmlPages } from '../utils/sitePages';
 import { HoverIconButton } from './StudioPrimitives';
 
 interface FileExplorerProps {
@@ -46,6 +52,15 @@ interface FileExplorerProps {
   onLoadTemplate: (templateId: string) => void;
   onOpenComponentLibrary?: () => void;
   onOpenProjectStats?: () => void;
+  onSwitchPage?: (pagePath: string) => void;
+  onCreatePage?: (rawFilename: string) => { ok: boolean; error?: string } | void;
+  onDuplicatePage?: (sourcePath: string) => void;
+  onRenamePage?: (oldPath: string, nextFilename: string) => { ok: boolean; error?: string } | void;
+  onDeletePage?: (targetPath: string) => void;
+  onSyncHeaderFooterPages?: (
+    sourcePath: string,
+    options: { syncHeader: boolean; syncFooter: boolean }
+  ) => void;
 }
 
 export const FileExplorer: React.FC<FileExplorerProps> = ({
@@ -64,9 +79,22 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   onLoadTemplate,
   onOpenComponentLibrary,
   onOpenProjectStats,
+  onSwitchPage,
+  onCreatePage,
+  onDuplicatePage,
+  onRenamePage,
+  onDeletePage,
+  onSyncHeaderFooterPages,
 }) => {
+  const [sidebarTab, setSidebarTab] = useState<'files' | 'pages'>('files');
   const [isCreating, setIsCreating] = useState(false);
   const [newFilename, setNewFilename] = useState('');
+  const [newPageName, setNewPageName] = useState('');
+  const [pageError, setPageError] = useState<string | null>(null);
+  const [renamingPagePath, setRenamingPagePath] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [syncHeaderOpt, setSyncHeaderOpt] = useState(true);
+  const [syncFooterOpt, setSyncFooterOpt] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
 
@@ -116,6 +144,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   );
 
   const fileTree = useMemo(() => buildProjectFileTree(scopedFiles), [scopedFiles]);
+  const sitePages = useMemo(() => listSiteHtmlPages(scopedFiles), [scopedFiles]);
 
   const isSearching = searchQuery.trim().length > 0;
 
@@ -123,9 +152,42 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     e.preventDefault();
     const trimmed = newFilename.trim();
     if (!trimmed) return;
-    onCreateFile(trimmed);
+    onCreateFile(toFullPath(trimmed));
     setNewFilename('');
     setIsCreating(false);
+  };
+
+  const handleCreatePageSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setPageError(null);
+    const trimmed = newPageName.trim();
+    if (!trimmed) return;
+    if (onCreatePage) {
+      const res = onCreatePage(toFullPath(trimmed));
+      if (res && !res.ok && res.error) {
+        setPageError(res.error);
+        return;
+      }
+    }
+    setNewPageName('');
+  };
+
+  const handleRenameSubmit = (e: React.FormEvent, oldScopedPath: string) => {
+    e.preventDefault();
+    setPageError(null);
+    const trimmed = renameDraft.trim();
+    if (!trimmed) {
+      setRenamingPagePath(null);
+      return;
+    }
+    if (onRenamePage) {
+      const res = onRenamePage(toFullPath(oldScopedPath), toFullPath(trimmed));
+      if (res && !res.ok && res.error) {
+        setPageError(res.error);
+        return;
+      }
+    }
+    setRenamingPagePath(null);
   };
 
   const toggleFolder = (folderPath: string) => {
@@ -140,7 +202,9 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     >
       {/* Header */}
       <div className="h-9 px-3 border-b border-[var(--studio-border)] flex items-center justify-between gap-2 shrink-0">
-        <span className="studio-section-header truncate">Project Files</span>
+        <span className="studio-section-header truncate">
+          {sidebarTab === 'pages' ? 'Site Pages' : 'Project Files'}
+        </span>
         <div className="flex items-center gap-1 shrink-0">
           {onOpenComponentLibrary && (
             <HoverIconButton
@@ -155,7 +219,10 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
           )}
           <HoverIconButton
             size="xs"
-            onClick={() => setIsCreating((prev) => !prev)}
+            onClick={() => {
+              setSidebarTab('files');
+              setIsCreating((prev) => !prev);
+            }}
             label="New File"
             ariaLabel="Create new file"
             title="New File"
@@ -174,125 +241,343 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
         </div>
       </div>
 
-      {/* Global Search Input */}
-      <div className="px-2.5 py-2 border-b border-[var(--studio-border)] bg-[var(--studio-surface)] shrink-0">
-        <div className="relative flex items-center">
-          <Search
-            className="w-3.5 h-3.5 text-[var(--studio-muted-soft)] absolute left-2.5 pointer-events-none"
-            strokeWidth={1.4}
-          />
-          <input
-            type="text"
-            aria-label="Search files or content"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search files or code..."
-            className="w-full h-7 bg-[var(--studio-input)] hover:bg-[var(--studio-hover)]/50 border border-[var(--studio-border)] rounded-md pl-7.5 pr-7 text-[12px] text-[var(--studio-text)] placeholder:text-[var(--studio-muted-soft)] focus:outline-none focus:border-[var(--studio-accent)] focus:ring-1 focus:ring-[var(--studio-accent)]/60 transition-colors"
-          />
-          {isSearching && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label="Clear search"
-              className="absolute right-1.5 p-0.5 rounded text-[var(--studio-muted)] hover:text-[var(--studio-text-strong)] cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" strokeWidth={1.4} />
-            </button>
-          )}
+      {/* [Files | Pages] Segmented Bar */}
+      <div className="px-2.5 py-1.5 border-b border-[var(--studio-border)] bg-[var(--studio-surface)] shrink-0">
+        <div
+          role="tablist"
+          aria-label="Explorer View Switcher"
+          className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[var(--studio-bg)] border border-[var(--studio-border)]"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sidebarTab === 'files'}
+            onClick={() => setSidebarTab('files')}
+            className={`h-6 rounded-md text-[11.5px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              sidebarTab === 'files'
+                ? 'bg-[var(--studio-elevated)] text-[var(--studio-text-strong)] shadow-xs'
+                : 'text-[var(--studio-muted)] hover:text-[var(--studio-text)]'
+            }`}
+          >
+            Files ({scopedFiles.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sidebarTab === 'pages'}
+            onClick={() => setSidebarTab('pages')}
+            data-testid="explorer-pages-tab"
+            className={`h-6 rounded-md text-[11.5px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              sidebarTab === 'pages'
+                ? 'bg-[var(--studio-elevated)] text-[var(--studio-text-strong)] shadow-xs'
+                : 'text-[var(--studio-muted)] hover:text-[var(--studio-text)]'
+            }`}
+          >
+            Pages ({sitePages.length})
+          </button>
         </div>
       </div>
 
-      {/* New File Input */}
-      {isCreating && (
-        <form
-          onSubmit={handleCreateSubmit}
-          className="px-2.5 py-2 border-b border-[var(--studio-border)] bg-[var(--studio-bg)] flex items-center gap-1.5"
-        >
-          <input
-            type="text"
-            value={newFilename}
-            onChange={(e) => setNewFilename(e.target.value)}
-            placeholder="e.g. src/notes.css"
-            autoFocus
-            className="flex-1 min-w-0 h-7 bg-[var(--studio-elevated)] border border-[var(--studio-border-strong)] rounded-md px-2 text-[12px] font-mono-tabular text-[var(--studio-text)] placeholder:text-[var(--studio-muted-soft)] focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/60"
-          />
-          <button
-            type="submit"
-            className="h-7 px-2.5 rounded-md bg-indigo-600 hover:bg-indigo-500 text-[11.5px] font-semibold text-white shrink-0 studio-pressable cursor-pointer"
-          >
-            Add
-          </button>
-        </form>
-      )}
-
-      {/* File Tree / Search Results */}
-      <div className="flex-1 overflow-y-auto builder-scroll px-2 py-2 space-y-0.5">
-        {scopedFiles.length === 0 ? (
-          <div className="px-2 py-6 text-xs text-[var(--studio-muted-soft)] text-center">
-            No files loaded. Upload a folder or pick a template below.
-          </div>
-        ) : isSearching ? (
-          searchResults.length === 0 ? (
-            <div className="px-2 py-6 text-xs text-[var(--studio-muted-soft)] text-center">
-              No matches for &ldquo;{searchQuery.trim()}&rdquo;
+      {sidebarTab === 'files' ? (
+        <>
+          {/* Global Search Input */}
+          <div className="px-2.5 py-2 border-b border-[var(--studio-border)] bg-[var(--studio-surface)] shrink-0">
+            <div className="relative flex items-center">
+              <Search
+                className="w-3.5 h-3.5 text-[var(--studio-muted-soft)] absolute left-2.5 pointer-events-none"
+                strokeWidth={1.4}
+              />
+              <input
+                type="text"
+                aria-label="Search files or content"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search files or code..."
+                className="w-full h-7 bg-[var(--studio-input)] hover:bg-[var(--studio-hover)]/50 border border-[var(--studio-border)] rounded-md pl-7.5 pr-7 text-[12px] text-[var(--studio-text)] placeholder:text-[var(--studio-muted-soft)] focus:outline-none focus:border-[var(--studio-accent)] focus:ring-1 focus:ring-[var(--studio-accent)]/60 transition-colors"
+              />
+              {isSearching && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
+                  className="absolute right-1.5 p-0.5 rounded text-[var(--studio-muted)] hover:text-[var(--studio-text-strong)] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" strokeWidth={1.4} />
+                </button>
+              )}
             </div>
-          ) : (
-            searchResults.map(({ file, lineMatches, totalLineMatches }) => {
-              const isActive = file.path === scopedActiveFilePath;
-              const isEntry = file.path === scopedEntryHtmlPath;
-              return (
-                <div key={file.path} className="space-y-0.5">
-                  <FileRow
-                    file={file}
-                    label={file.path}
-                    isActive={isActive}
-                    isEntry={isEntry}
-                    matchCount={totalLineMatches}
-                    onSelect={() => {
-                      handleSelectFile(file.path);
-                      handleOpenCodeEditor(file.path, lineMatches[0]?.lineNumber);
-                    }}
-                    onDoubleClick={() => handleOpenCodeEditor(file.path)}
-                    onDownload={() => handleDownloadFile(file)}
-                  />
+          </div>
 
-                  {lineMatches.length > 0 && (
-                    <div className="ml-3 pl-2.5 border-l border-[var(--studio-border)] pb-1 space-y-0.5">
-                      {lineMatches.map((match) => (
-                        <button
-                          key={`${file.path}-L${match.lineNumber}`}
-                          type="button"
-                          onClick={() => handleOpenCodeEditor(file.path, match.lineNumber)}
-                          className="w-full text-left flex items-baseline gap-1.5 px-1.5 py-1 rounded-md text-[11px] text-[var(--studio-muted)] hover:text-[var(--studio-text-strong)] hover:bg-[var(--studio-hover)]/70 transition-colors cursor-pointer"
-                        >
-                          <span className="font-mono-tabular text-indigo-600 dark:text-indigo-400 shrink-0">
-                            L{match.lineNumber}
-                          </span>
-                          <span className="truncate font-mono-tabular">{match.lineText}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
+          {/* New File Input */}
+          {isCreating && (
+            <form
+              onSubmit={handleCreateSubmit}
+              className="px-2.5 py-2 border-b border-[var(--studio-border)] bg-[var(--studio-bg)] flex items-center gap-1.5"
+            >
+              <input
+                type="text"
+                value={newFilename}
+                onChange={(e) => setNewFilename(e.target.value)}
+                placeholder="e.g. src/notes.css"
+                autoFocus
+                className="flex-1 min-w-0 h-7 bg-[var(--studio-elevated)] border border-[var(--studio-border-strong)] rounded-md px-2 text-[12px] font-mono-tabular text-[var(--studio-text)] placeholder:text-[var(--studio-muted-soft)] focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/60"
+              />
+              <button
+                type="submit"
+                className="h-7 px-2.5 rounded-md bg-indigo-600 hover:bg-indigo-500 text-[11.5px] font-semibold text-white shrink-0 studio-pressable cursor-pointer"
+              >
+                Add
+              </button>
+            </form>
+          )}
+
+          {/* File Tree / Search Results */}
+          <div className="flex-1 overflow-y-auto builder-scroll px-2 py-2 space-y-0.5">
+            {scopedFiles.length === 0 ? (
+              <div className="px-2 py-6 text-xs text-[var(--studio-muted-soft)] text-center">
+                No files loaded. Upload a folder or pick a template below.
+              </div>
+            ) : isSearching ? (
+              searchResults.length === 0 ? (
+                <div className="px-2 py-6 text-xs text-[var(--studio-muted-soft)] text-center">
+                  No matches for &ldquo;{searchQuery.trim()}&rdquo;
                 </div>
-              );
-            })
-          )
-        ) : (
-          fileTree.map((node) => (
-            <TreeNodeBranch
-              key={node.path}
-              node={node}
-              activeFilePath={scopedActiveFilePath}
-              entryHtmlPath={scopedEntryHtmlPath}
-              collapsedFolders={collapsedFolders}
-              onToggleFolder={toggleFolder}
-              onSelectFile={handleSelectFile}
-              onOpenCodeEditor={handleOpenCodeEditor}
-              onDownloadFile={handleDownloadFile}
-            />
-          ))
-        )}
-      </div>
+              ) : (
+                searchResults.map(({ file, lineMatches, totalLineMatches }) => {
+                  const isActive = file.path === scopedActiveFilePath;
+                  const isEntry = file.path === scopedEntryHtmlPath;
+                  return (
+                    <div key={file.path} className="space-y-0.5">
+                      <FileRow
+                        file={file}
+                        label={file.path}
+                        isActive={isActive}
+                        isEntry={isEntry}
+                        matchCount={totalLineMatches}
+                        onSelect={() => {
+                          handleSelectFile(file.path);
+                          handleOpenCodeEditor(file.path, lineMatches[0]?.lineNumber);
+                        }}
+                        onDoubleClick={() => handleOpenCodeEditor(file.path)}
+                        onDownload={() => handleDownloadFile(file)}
+                      />
+
+                      {lineMatches.length > 0 && (
+                        <div className="ml-3 pl-2.5 border-l border-[var(--studio-border)] pb-1 space-y-0.5">
+                          {lineMatches.map((match) => (
+                            <button
+                              key={`${file.path}-L${match.lineNumber}`}
+                              type="button"
+                              onClick={() => handleOpenCodeEditor(file.path, match.lineNumber)}
+                              className="w-full text-left flex items-baseline gap-1.5 px-1.5 py-1 rounded-md text-[11px] text-[var(--studio-muted)] hover:text-[var(--studio-text-strong)] hover:bg-[var(--studio-hover)]/70 transition-colors cursor-pointer"
+                            >
+                              <span className="font-mono-tabular text-indigo-600 dark:text-indigo-400 shrink-0">
+                                L{match.lineNumber}
+                              </span>
+                              <span className="truncate font-mono-tabular">{match.lineText}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )
+            ) : (
+              fileTree.map((node) => (
+                <TreeNodeBranch
+                  key={node.path}
+                  node={node}
+                  activeFilePath={scopedActiveFilePath}
+                  entryHtmlPath={scopedEntryHtmlPath}
+                  collapsedFolders={collapsedFolders}
+                  onToggleFolder={toggleFolder}
+                  onSelectFile={handleSelectFile}
+                  onOpenCodeEditor={handleOpenCodeEditor}
+                  onDownloadFile={handleDownloadFile}
+                />
+              ))
+            )}
+          </div>
+        </>
+      ) : (
+        /* Pages Route Builder View */
+        <div className="flex-1 flex flex-col min-h-0">
+          <form
+            onSubmit={handleCreatePageSubmit}
+            className="p-2.5 border-b border-[var(--studio-border)] space-y-1.5 bg-[var(--studio-surface)] shrink-0"
+          >
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={newPageName}
+                onChange={(e) => {
+                  setNewPageName(e.target.value);
+                  if (pageError) setPageError(null);
+                }}
+                placeholder="pricing.html"
+                aria-label="New page filename"
+                className="flex-1 min-w-0 h-7 px-2 rounded-md bg-[var(--studio-input)] border border-[var(--studio-border)] text-[12px] font-mono text-[var(--studio-text)] placeholder:text-[var(--studio-muted-soft)] focus:outline-none focus:border-indigo-500"
+              />
+              <button
+                type="submit"
+                className="h-7 px-2.5 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-[11.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                New Page
+              </button>
+            </div>
+            {pageError && (
+              <div className="text-[11px] text-rose-500" role="alert">
+                {pageError}
+              </div>
+            )}
+          </form>
+
+          <div className="flex-1 overflow-y-auto builder-scroll p-2 space-y-1.5">
+            {sitePages.length === 0 ? (
+              <div className="py-6 text-center text-[11.5px] text-[var(--studio-muted-soft)]">
+                No HTML pages found. Create one above.
+              </div>
+            ) : (
+              sitePages.map((page) => {
+                const isActivePage = page.path === scopedEntryHtmlPath;
+                const isRenaming = renamingPagePath === page.path;
+                return (
+                  <div
+                    key={page.path}
+                    className={`rounded-lg border p-2 space-y-1.5 transition-colors ${
+                      isActivePage
+                        ? 'bg-indigo-500/12 border-indigo-500/45'
+                        : 'bg-[var(--studio-elevated)] border-[var(--studio-border)]'
+                    }`}
+                  >
+                    {isRenaming ? (
+                      <form
+                        onSubmit={(e) => handleRenameSubmit(e, page.path)}
+                        className="flex items-center gap-1"
+                      >
+                        <input
+                          type="text"
+                          value={renameDraft}
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          autoFocus
+                          aria-label={`Rename ${page.path}`}
+                          className="flex-1 min-w-0 h-6 px-1.5 rounded bg-[var(--studio-input)] border border-indigo-500 text-[11.5px] font-mono text-[var(--studio-text)] focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          className="h-6 px-2 rounded bg-indigo-600 text-white text-[10.5px] font-medium cursor-pointer"
+                        >
+                          Save
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onSwitchPage?.(toFullPath(page.path))}
+                          className="min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--studio-text-strong)] truncate">
+                            <Globe className="w-3 h-3 text-indigo-500 shrink-0" />
+                            <span className="truncate">{page.title}</span>
+                          </div>
+                          <div className="text-[11px] font-mono-tabular text-[var(--studio-muted)] truncate mt-0.5">
+                            /{page.path} {isActivePage ? '· Active' : ''}
+                          </div>
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-1 pt-1 border-t border-[var(--studio-border-subtle)] text-[10.5px]">
+                      <span className="text-[var(--studio-muted-soft)] truncate">
+                        {page.hasHeader ? 'Header' : 'No header'} · {page.hasFooter ? 'Footer' : 'No footer'}
+                      </span>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {onDuplicatePage && (
+                          <button
+                            type="button"
+                            onClick={() => onDuplicatePage(toFullPath(page.path))}
+                            title={`Duplicate ${page.path}`}
+                            aria-label={`Duplicate ${page.path}`}
+                            className="p-1 rounded hover:bg-[var(--studio-hover)] text-[var(--studio-muted)] hover:text-[var(--studio-text-strong)] cursor-pointer"
+                          >
+                            <Copy className="w-3 h-3" />
+                          </button>
+                        )}
+                        {onRenamePage && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenamingPagePath(page.path);
+                              setRenameDraft(page.path);
+                            }}
+                            title={`Rename ${page.path}`}
+                            aria-label={`Rename ${page.path}`}
+                            className="p-1 rounded hover:bg-[var(--studio-hover)] text-[var(--studio-muted)] hover:text-[var(--studio-text-strong)] cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        )}
+                        {onDeletePage && sitePages.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => onDeletePage(toFullPath(page.path))}
+                            title={`Delete ${page.path}`}
+                            aria-label={`Delete ${page.path}`}
+                            className="p-1 rounded hover:bg-rose-500/15 text-[var(--studio-muted)] hover:text-rose-500 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {onSyncHeaderFooterPages && sitePages.length > 1 && scopedEntryHtmlPath && (
+            <div className="p-2.5 border-t border-[var(--studio-border)] bg-[var(--studio-bg)] space-y-2 shrink-0">
+              <div className="flex items-center gap-3 text-[11px] text-[var(--studio-muted)]">
+                <label className="inline-flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={syncHeaderOpt}
+                    onChange={(e) => setSyncHeaderOpt(e.target.checked)}
+                    className="rounded border-[var(--studio-border)]"
+                  />
+                  <span>Header</span>
+                </label>
+                <label className="inline-flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={syncFooterOpt}
+                    onChange={(e) => setSyncFooterOpt(e.target.checked)}
+                    className="rounded border-[var(--studio-border)]"
+                  />
+                  <span>Footer</span>
+                </label>
+              </div>
+              <button
+                type="button"
+                disabled={!syncHeaderOpt && !syncFooterOpt}
+                onClick={() =>
+                  onSyncHeaderFooterPages(toFullPath(scopedEntryHtmlPath), {
+                    syncHeader: syncHeaderOpt,
+                    syncFooter: syncFooterOpt,
+                  })
+                }
+                className="w-full h-7 px-2.5 rounded-md border border-[var(--studio-border)] bg-[var(--studio-elevated)] hover:bg-[var(--studio-hover)] text-[11px] font-medium text-[var(--studio-text-strong)] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
+              >
+                <RefreshCw className="w-3 h-3 text-indigo-500" />
+                <span>Sync to All Pages</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Starter Templates Section */}
       <div className="border-t border-[var(--studio-border)] p-2.5 space-y-2 shrink-0 bg-[var(--studio-surface)]">

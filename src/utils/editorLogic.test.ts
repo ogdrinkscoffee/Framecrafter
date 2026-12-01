@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { ProjectFile } from '../types/editor';
 import {
   appendTableColumnInHtml,
   appendTableRowInHtml,
@@ -15,6 +16,7 @@ import {
   insertHtmlSnippet,
   listHtmlElementIds,
   moveElementSiblingInHtml,
+  moveElementToTargetInHtml,
   parseInlineStyleString,
   removeLastTableColumnInHtml,
   removeLastTableRowInHtml,
@@ -26,6 +28,48 @@ import {
   updateSvgShapeInHtml,
   updateTableCellsStyleInHtml,
 } from './htmlSync';
+import {
+  applyTailwindClassChange,
+  findTailwindClassConflicts,
+  parseClassList,
+  searchTailwindCatalog,
+} from './tailwindCatalog';
+import {
+  parseReactComponentInsights,
+  updateReactDefaultValueInFiles,
+} from './reactPropsParser';
+import {
+  buildCubicBezierSvgPath,
+  DEFAULT_NODE_MOTION,
+  extractAnimationSection,
+  parseNodeMotionConfig,
+  upsertNodeMotionInCss,
+} from './animationPresets';
+import {
+  applyDesignSystemPresetToCss,
+  exportDesignTokens,
+  generateColorScaleFromHex,
+} from './designTokens';
+import {
+  createNewPageInProjectFiles,
+  deletePageFromProjectFiles,
+  duplicatePageInProjectFiles,
+  listSiteHtmlPages,
+  renamePageInProjectFiles,
+  syncSharedHeaderFooterAcrossPages,
+} from './sitePages';
+import {
+  buildIconSvgMarkup,
+  CURATED_MEDIA_ASSETS,
+  searchVectorIcons,
+  VECTOR_ICONS,
+} from './iconLibrary';
+import { formatProjectCode } from './codeFormatter';
+import {
+  validateGithubPagesDeployPayload,
+  validateNetlifyDeployPayload,
+  validateVercelDeployPayload,
+} from './serverValidation';
 import {
   createHistoryState,
   getHistoryTimeline,
@@ -293,6 +337,23 @@ test('searchProjectFiles finds matches by filename and file content with line nu
   assert.equal(byContent[0].totalLineMatches, 1);
   assert.ok(byContent[0].lineMatches[0].lineNumber > 1);
   assert.ok(byContent[0].lineMatches[0].lineText.includes('Monthly Recurring Revenue'));
+
+  // Binary data URLs should only match by filename, not by binary content string
+  const filesWithBinary = [
+    ...files,
+    {
+      path: 'assets/hero.png',
+      name: 'hero.png',
+      type: 'other' as const,
+      content: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAA',
+    },
+  ];
+  const binarySearch = searchProjectFiles(filesWithBinary, 'iVBORw0KGgo');
+  assert.equal(binarySearch.length, 0);
+  const binaryNameSearch = searchProjectFiles(filesWithBinary, 'hero.png');
+  assert.equal(binaryNameSearch.length, 1);
+  assert.equal(binaryNameSearch[0].filenameMatch, true);
+  assert.equal(binaryNameSearch[0].totalLineMatches, 0);
 });
 
 test('insertHtmlSnippet inserts components inside containers or after siblings cleanly', () => {
@@ -2123,3 +2184,289 @@ test('repoTargets detects multi-folder monorepos and re-roots files per target',
   assert.equal(mobileTarget.rootPath, 'apps/mobile');
   assert.equal(resolveRepoTargetEntryPath(files as never, mobileTarget), 'apps/mobile/index.html');
 });
+
+test('moveElementToTargetInHtml supports before, after, inside and rejects self/ancestor cycles', () => {
+  const html = tagHtmlWithVeIds(
+    '<!doctype html><html><body><section id="sec"><h1 id="a">A</h1><p id="b">B</p></section><div id="drop"><span>Keep</span></div></body></html>'
+  );
+  const scanned = scanHtmlElements(html);
+  const aEl = scanned.find((el) => html.slice(el.openStart, el.openEnd).includes('id="a"'))!;
+  const bEl = scanned.find((el) => html.slice(el.openStart, el.openEnd).includes('id="b"'))!;
+  const secEl = scanned.find((el) => el.tagName === 'section')!;
+  const dropEl = scanned.find((el) => html.slice(el.openStart, el.openEnd).includes('id="drop"'))!;
+
+  // Move <h1> after <p>
+  const afterRes = moveElementToTargetInHtml(html, aEl.veId, bEl.veId, 'after');
+  assert.equal(afterRes.moved, true);
+  assert.ok(afterRes.html.indexOf('id="b"') < afterRes.html.indexOf('id="a"'));
+
+  // Move <section> before <div id="drop"> or inside <div id="drop">
+  const insideRes = moveElementToTargetInHtml(html, bEl.veId, dropEl.veId, 'inside');
+  assert.equal(insideRes.moved, true);
+  const insideScan = scanHtmlElements(insideRes.html);
+  const updatedDrop = insideScan.find((el) => insideRes.html.slice(el.openStart, el.openEnd).includes('id="drop"'))!;
+  const updatedB = insideScan.find((el) => insideRes.html.slice(el.openStart, el.openEnd).includes('id="b"'))!;
+  assert.ok(updatedB.openStart > updatedDrop.openEnd && updatedB.closeEnd < updatedDrop.closeStart);
+
+  // Reject moving ancestor into descendant
+  const cycleRes = moveElementToTargetInHtml(html, secEl.veId, aEl.veId, 'inside');
+  assert.equal(cycleRes.moved, false);
+});
+
+test('tailwindCatalog parses tokens, resolves conflict groups, and filters utilities', () => {
+  const list = parseClassList(' flex  p-4   bg-slate-900  flex ');
+  assert.deepEqual(list, ['flex', 'p-4', 'bg-slate-900']);
+
+  const conflicts = findTailwindClassConflicts(list, 'p-6');
+  assert.deepEqual(conflicts, ['p-4']);
+
+  const bgConflicts = findTailwindClassConflicts(list, 'bg-indigo-600');
+  assert.deepEqual(bgConflicts, ['bg-slate-900']);
+
+  const replaced = applyTailwindClassChange('flex p-4 text-sm', {
+    type: 'replace-conflicts',
+    token: 'p-8',
+  });
+  assert.equal(replaced, 'flex text-sm p-8');
+
+  const textReplaced = applyTailwindClassChange('text-sm text-slate-600 text-center', {
+    type: 'replace-conflicts',
+    token: 'text-xl',
+  });
+  assert.equal(textReplaced, 'text-slate-600 text-center text-xl');
+
+  const colorMatches = searchTailwindCatalog('indigo', 'Colors');
+  assert.ok(colorMatches.some((item) => item.cls === 'bg-indigo-600' && item.swatchHex === '#4f46e5'));
+});
+
+test('reactPropsParser extracts useState and default props and safely updates source values', () => {
+  const files = [
+    {
+      path: 'src/Card.tsx',
+      name: 'Card.tsx',
+      type: 'js' as const,
+      content: `import React, { useState } from 'react';
+export function PromoCard({ title = 'Starter Plan', badgeCount = 3, featured = true }) {
+  const [expanded, setExpanded] = useState(false);
+  return <div>{title}</div>;
+}`,
+    },
+  ];
+
+  const insights = parseReactComponentInsights(files);
+  assert.equal(insights.length, 1);
+  assert.equal(insights[0].componentName, 'PromoCard');
+  assert.ok(insights[0].bindings.some((b) => b.kind === 'state' && b.name === 'expanded' && b.defaultValue === 'false'));
+  assert.ok(insights[0].bindings.some((b) => b.kind === 'prop' && b.name === 'title' && b.defaultValue === 'Starter Plan'));
+  assert.ok(insights[0].bindings.some((b) => b.kind === 'prop' && b.name === 'badgeCount' && b.valueKind === 'number'));
+
+  const updatedState = updateReactDefaultValueInFiles(files, {
+    filePath: 'src/Card.tsx',
+    kind: 'state',
+    name: 'expanded',
+    nextValue: 'true',
+    valueKind: 'boolean',
+  });
+  assert.equal(updatedState.updated, true);
+  assert.ok(updatedState.files[0].content.includes('useState(true)'));
+
+  const updatedProp = updateReactDefaultValueInFiles(updatedState.files, {
+    filePath: 'src/Card.tsx',
+    kind: 'prop',
+    name: 'title',
+    nextValue: 'Pro Studio',
+    valueKind: 'string',
+  });
+  assert.equal(updatedProp.updated, true);
+  assert.ok(updatedProp.files[0].content.includes("title = 'Pro Studio'"));
+});
+
+test('animationPresets serializes keyframes and hover motion blocks into managed CSS sections', () => {
+  const nextCss = upsertNodeMotionInCss('.hero { color: #111; }', 'n-1', {
+    ...DEFAULT_NODE_MOTION,
+    hoverEffect: 'hover-lift',
+    entranceAnimation: 'slide-up',
+    transitionDurationMs: 280,
+    easingId: 'spring',
+  });
+  assert.ok(nextCss.includes('@keyframes fcSlideUp'));
+  assert.ok(nextCss.includes('[data-ve-node="n-1"]:hover'));
+  assert.ok(extractAnimationSection(nextCss).includes('280ms'));
+
+  const parsed = parseNodeMotionConfig(nextCss, 'n-1');
+  assert.equal(parsed.hoverEffect, 'hover-lift');
+  assert.equal(parsed.entranceAnimation, 'slide-up');
+  assert.equal(parsed.easingId, 'spring');
+  assert.equal(parsed.transitionDurationMs, 280);
+
+  const clearedCss = upsertNodeMotionInCss(nextCss, 'n-1', { ...DEFAULT_NODE_MOTION });
+  assert.equal(extractAnimationSection(clearedCss), '');
+
+  const svgPath = buildCubicBezierSvgPath([0.22, 1, 0.36, 1]);
+  assert.ok(svgPath.startsWith('M ') && svgPath.includes(' C '));
+});
+
+test('designTokens generates 50-900 ramps, applies theme presets, and exports CSS/Tailwind/JSON', () => {
+  const ramp = generateColorScaleFromHex('#2563eb');
+  assert.equal(ramp[500], '#2563eb');
+  assert.match(ramp[50], /^#[0-9a-f]{6}$/);
+  assert.match(ramp[900], /^#[0-9a-f]{6}$/);
+
+  const cssWithPreset = applyDesignSystemPresetToCss('', 'nordic-cobalt');
+  assert.ok(cssWithPreset.includes('--accent-color: #2563eb;'));
+
+  const vars = [
+    { name: '--accent-color', value: '#2563eb', kind: 'color' as const },
+    { name: '--radius-card', value: '12px', kind: 'length' as const },
+  ];
+  assert.ok(exportDesignTokens(vars, 'css').includes(':root {'));
+  assert.ok(exportDesignTokens(vars, 'tailwind').includes('@theme {'));
+  assert.ok(exportDesignTokens(vars, 'json').includes('"accent-color"'));
+});
+
+test('sitePages manages creation, duplication, renaming with link rewrites, deletion, and header/footer sync', () => {
+  const baseFiles = [
+    {
+      path: 'index.html',
+      name: 'index.html',
+      type: 'html' as const,
+      content: '<html><body><header>NAV-V2</header><main><a href="about.html">About</a></main><footer>FOOT-V2</footer></body></html>',
+    },
+    {
+      path: 'about.html',
+      name: 'about.html',
+      type: 'html' as const,
+      content: '<html><head><title>About Us</title></head><body><header>OLD</header><main>Story</main><footer>OLD-F</footer></body></html>',
+    },
+  ];
+
+  const listed = listSiteHtmlPages(baseFiles);
+  assert.equal(listed.length, 2);
+  assert.equal(listed[0].path, 'index.html');
+
+  const created = createNewPageInProjectFiles(baseFiles, 'pricing', 'styles.css');
+  assert.equal(created.createdPath, 'pricing.html');
+  assert.ok(created.files.some((f) => f.path === 'pricing.html'));
+
+  const duped = duplicatePageInProjectFiles(created.files, 'about.html');
+  assert.equal(duped.createdPath, 'about-copy.html');
+
+  const renamed = renamePageInProjectFiles(baseFiles, 'about.html', 'company');
+  assert.equal(renamed.nextPath, 'company.html');
+  assert.ok(renamed.files.find((f) => f.path === 'index.html')!.content.includes('href="company.html"'));
+
+  const synced = syncSharedHeaderFooterAcrossPages(baseFiles, 'index.html', {
+    syncHeader: true,
+    syncFooter: true,
+  });
+  assert.equal(synced.updatedCount, 1);
+  assert.ok(synced.files.find((f) => f.path === 'about.html')!.content.includes('NAV-V2'));
+  assert.ok(synced.files.find((f) => f.path === 'about.html')!.content.includes('FOOT-V2'));
+
+  const deleted = deletePageFromProjectFiles(synced.files, 'about.html');
+  assert.equal(deleted.deleted, true);
+  assert.equal(deleted.files.length, 1);
+});
+
+test('iconLibrary and codeFormatter provide SVG markup, offline media, and Prettier formatting', async () => {
+  assert.ok(VECTOR_ICONS.length >= 60);
+  assert.ok(CURATED_MEDIA_ASSETS.length >= 4);
+  const hits = searchVectorIcons('shield', 'Status');
+  assert.ok(hits.length >= 1);
+  const svg = buildIconSvgMarkup(hits[0], { sizePx: 20, strokeWidth: 2, color: '#2563eb' });
+  assert.ok(svg.includes('<svg') && svg.includes('width="20"') && svg.includes('#2563eb'));
+
+  const res = await formatProjectCode('styles.css', '.card{color:#fff;padding:12px}');
+  assert.equal(res.error, undefined);
+  assert.equal(res.changed, true);
+  assert.ok(res.formatted.includes('\n'));
+});
+
+test('serverValidation validates GitHub Pages, Netlify, and Vercel deploy payloads securely', () => {
+  const sampleFiles = [{ path: 'index.html', content: '<h1>Live</h1>' }];
+
+  assert.equal(
+    validateGithubPagesDeployPayload({
+      repoUrl: 'https://github.com/octocat/site',
+      branch: 'gh-pages',
+      files: sampleFiles,
+    }).ok,
+    true
+  );
+  assert.equal(
+    validateGithubPagesDeployPayload({
+      repoUrl: 'https://evil.example.com/a/b',
+      files: sampleFiles,
+    }).ok,
+    false
+  );
+
+  assert.equal(
+    validateNetlifyDeployPayload({
+      token: 'nfp_123456',
+      siteName: 'My Studio App',
+      files: sampleFiles,
+    }).ok,
+    true
+  );
+  assert.equal(
+    validateNetlifyDeployPayload({
+      token: '',
+      files: sampleFiles,
+    }).ok,
+    false
+  );
+
+  assert.equal(
+    validateVercelDeployPayload({
+      token: 'vercel_tok_123',
+      projectName: 'Framecraft Demo',
+      files: sampleFiles,
+    }).ok,
+    true
+  );
+  assert.equal(
+    validateVercelDeployPayload({
+      token: 'vercel_tok_123',
+      projectName: 'bad',
+      files: [{ path: '../etc/passwd', content: 'x' }],
+    }).ok,
+    false
+  );
+});
+
+test('bundleProjectInBrowser returns cached bundle on identical snapshot and invalidates on edits', async () => {
+  const baseFiles: ProjectFile[] = [
+    {
+      path: 'index.html',
+      name: 'index.html',
+      type: 'html',
+      content:
+        '<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>',
+    },
+    {
+      path: 'src/main.tsx',
+      name: 'main.tsx',
+      type: 'js',
+      content: 'export const greeting = "Hello v1"; console.log(greeting);',
+    },
+  ];
+  const editedFiles: ProjectFile[] = [
+    baseFiles[0],
+    {
+      ...baseFiles[1],
+      content: 'export const greeting = "Hello v2"; console.log(greeting);',
+    },
+  ];
+
+  const first = await bundleProjectInBrowser(baseFiles, 'index.html');
+  assert.ok(first.js && first.js.includes('Hello v1'));
+
+  const edited = await bundleProjectInBrowser(editedFiles, 'index.html');
+  assert.ok(edited.js && edited.js.includes('Hello v2'));
+
+  // Restoring baseFiles (undo) must return the cached bundle reference instantaneously
+  const undone = await bundleProjectInBrowser(baseFiles, 'index.html');
+  assert.equal(undone, first);
+});
+
