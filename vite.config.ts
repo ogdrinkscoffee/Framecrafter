@@ -20,13 +20,13 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
-          const esbuildWasmSrc = path.resolve(__dirname, 'node_modules/esbuild-wasm/esbuild.wasm');
+          const esbuildWasmSrc = path.resolve(import.meta.dirname, 'node_modules/esbuild-wasm/esbuild.wasm');
           const esbuildWasmDest = path.resolve(distDir, 'esbuild.wasm');
           if (fs.existsSync(distDir) && fs.existsSync(esbuildWasmSrc)) {
             fs.copyFileSync(esbuildWasmSrc, esbuildWasmDest);
@@ -36,8 +36,8 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
-        'esbuild-wasm': path.resolve(__dirname, 'node_modules/esbuild-wasm/esm/browser.js'),
+        '@': path.resolve(import.meta.dirname, '.'),
+        'esbuild-wasm': path.resolve(import.meta.dirname, 'node_modules/esbuild-wasm/esm/browser.js'),
       },
     },
     server: {
